@@ -4,6 +4,7 @@ import { groupRestockLinesBySupplier } from '../../shared/restockMath';
 import { buildWhatsappRestockDraftUrl } from '../utils/voiceAndWhatsapp';
 
 interface RestockDraftCardProps {
+  shopName: string;
   restockDraft: RestockDraft;
   suppliers: SupplierDoc[];
   receivingGroupKey: string | null;
@@ -16,6 +17,7 @@ interface RestockDraftCardProps {
 }
 
 export function RestockDraftCard({
+  shopName,
   restockDraft,
   suppliers,
   receivingGroupKey,
@@ -66,7 +68,7 @@ export function RestockDraftCard({
         {groups.map((group) => {
           const isSent = restockDraft.sentSupplierIds.includes(group.groupKey);
           const isReceiving = receivingGroupKey === group.groupKey;
-          const whatsappUrl = buildWhatsappRestockDraftUrl(group.supplier, group.lines);
+          const whatsappUrl = buildWhatsappRestockDraftUrl(group.supplier, group.lines, shopName);
 
           return (
             <div

@@ -4,7 +4,13 @@
  */
 
 const PHRASE_MAP: Array<[RegExp, string]> = [
-  [/\bWalk-in Cash Customer\b/gi, 'वॉक-इन कैश कस्टमर'],
+  [/\bWalk-in Cash Customer\b/gi, 'वॉक-इन कस्टमर'],
+  [/\bWalk-in Customer\b/gi, 'वॉक-इन कस्टमर'],
+  [/\bnaye udhaar customer hain\b/gi, 'नए उधार कस्टमर हैं'],
+  [/\bnaam confirm karein aur 10-digit phone number daalein\b/gi, 'नाम कन्फर्म करें और 10-डिजिट फ़ोन नंबर डालें'],
+  [/\bUdhaar ke liye naye customer ka naam aur 10-digit phone number daalein\b/gi, 'उधार के लिए नए कस्टमर का नाम और 10-डिजिट फ़ोन नंबर डालें'],
+  [/\bUdhaar ke liye customer ka naam aur phone number daalein pehle\b/gi, 'उधार के लिए कस्टमर का नाम और फ़ोन नंबर पहले डालें'],
+  [/\bka 10-digit phone number daalein udhaar save karne ke liye\b/gi, 'का 10-डिजिट फ़ोन नंबर डालें उधार सेव करने के लिए'],
   [/\bAashirvaad Atta\b/gi, 'आशीर्वाद आटा'],
   [/\bFortune Refined Oil\b/gi, 'फॉर्च्यून रिफाइंड तेल'],
   [/\bIndia Gate Basmati Rice\b/gi, 'इंडिया गेट बासमती चावल'],
@@ -39,7 +45,6 @@ const PHRASE_MAP: Array<[RegExp, string]> = [
   [/\bKhata khol diya hai\b/gi, 'खाता खोल दिया है'],
   [/\bPichla bill undo ho gaya\b/gi, 'पिछला बिल अनडू हो गया'],
   [/\bDraft cancel kar diya\b/gi, 'ड्राफ्ट कैंसिल कर दिया'],
-  [/\bDemo data reset ho gaya\b/gi, 'डेमो डेटा रीसेट हो गया'],
   [/\bAwaaz clear nahi aayi\b/gi, 'आवाज़ साफ़ नहीं आई'],
   [/\bphir se boliye\b/gi, 'फिर से बोलिए'],
   [/\bready hai\b/gi, 'तैयार है'],

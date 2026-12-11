@@ -1,11 +1,180 @@
 {
   "entities": {
-    "Supplier": {
-      "title": "Supplier",
-      "description": "Wholesale kirana distributor supplying inventory items.",
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile linking a Firebase Auth UID and username to their active shop membership.",
       "type": "object",
       "properties": {
-        "ownerId": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_.\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "shopId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "worker", "none"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "displayName",
+        "shopId",
+        "shopName",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Shop": {
+      "title": "Shop",
+      "description": "Shared kirana shop container owned by a shopkeeper and joined by workers.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["name", "ownerUid", "inviteCode", "createdAt", "updatedAt"]
+    },
+    "ShopJoinCode": {
+      "title": "ShopJoinCode",
+      "description": "Non-listable invite code lookup document allowing workers with the code to join a specific shop.",
+      "type": "object",
+      "properties": {
+        "shopId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["shopId", "shopName", "ownerUid", "active", "createdAt", "updatedAt"]
+    },
+    "ShopMember": {
+      "title": "ShopMember",
+      "description": "Authoritative RBAC membership record for a shop owner or worker.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 30,
+          "pattern": "^[a-z0-9_.\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "worker"]
+        },
+        "joinCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24,
+          "pattern": "^([A-Z0-9\\-]+)?$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "username", "displayName", "role", "joinCode", "joinedAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Wholesale kirana distributor supplying inventory items for a shop.",
+      "type": "object",
+      "properties": {
+        "shopId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -37,14 +206,14 @@
           "format": "date-time"
         }
       },
-      "required": ["ownerId", "slug", "name", "phone", "createdAt", "updatedAt"]
+      "required": ["shopId", "slug", "name", "phone", "createdAt", "updatedAt"]
     },
     "Item": {
       "title": "Item",
-      "description": "Kirana inventory SKU with MRP-inclusive price, GST rate, aliases, stock count, and supplier link.",
+      "description": "Shop kirana inventory SKU with MRP-inclusive price, GST rate, aliases, stock count, and supplier link.",
       "type": "object",
       "properties": {
-        "ownerId": {
+        "shopId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -88,6 +257,12 @@
         },
         "supplierId": {
           "type": "string",
+          "minLength": 0,
+          "maxLength": 128,
+          "pattern": "^([a-zA-Z0-9_\\-]+)?$"
+        },
+        "createdByUid": {
+          "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
@@ -102,7 +277,7 @@
         }
       },
       "required": [
-        "ownerId",
+        "shopId",
         "slug",
         "name",
         "aliases",
@@ -112,16 +287,17 @@
         "stock",
         "reorderThreshold",
         "supplierId",
+        "createdByUid",
         "createdAt",
         "updatedAt"
       ]
     },
     "Customer": {
       "title": "Customer",
-      "description": "Kirana khata customer with credit balance, phone number, and Hinglish aliases.",
+      "description": "Shop khata customer with credit balance, phone number, and Hinglish aliases.",
       "type": "object",
       "properties": {
-        "ownerId": {
+        "shopId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -166,7 +342,7 @@
         }
       },
       "required": [
-        "ownerId",
+        "shopId",
         "slug",
         "name",
         "aliases",
@@ -179,14 +355,25 @@
     },
     "Transaction": {
       "title": "Transaction",
-      "description": "Confirmed kirana counter bill with raw voice transcript, itemized MRP-inclusive rows, and Cash/UPI/Udhaar breakdown.",
+      "description": "Confirmed kirana counter bill logged by an owner or worker with raw voice transcript and Cash/UPI/Udhaar breakdown.",
       "type": "object",
       "properties": {
-        "ownerId": {
+        "shopId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
         },
         "customerId": {
           "type": "string",
@@ -234,7 +421,7 @@
         },
         "parserSource": {
           "type": "string",
-          "enum": ["gemini", "pre-router", "fallback", "seed"]
+          "enum": ["gemini", "pre-router", "fallback"]
         },
         "dateKey": {
           "type": "string",
@@ -246,13 +433,21 @@
           "type": "string",
           "enum": ["confirmed"]
         },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional short personal note for shopkeeper (never shared on customer WhatsApp receipts)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
         }
       },
       "required": [
-        "ownerId",
+        "shopId",
+        "createdByUid",
+        "createdByName",
         "customerId",
         "customerName",
         "customerPhone",
@@ -272,21 +467,37 @@
     }
   },
   "firestore": {
-    "/suppliers/{supplierId}": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile linking Auth UID and username to their active shop."
+    },
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Shared kirana shop root document with ownerUid and current inviteCode."
+    },
+    "/shopJoinCodes/{inviteCode}": {
+      "schema": { "$ref": "#/entities/ShopJoinCode" },
+      "description": "Non-listable invite code lookup enabling workers to join a shop."
+    },
+    "/shops/{shopId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ShopMember" },
+      "description": "Shop membership roster storing owner and worker RBAC roles."
+    },
+    "/shops/{shopId}/suppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/Supplier" },
-      "description": "Owner-scoped wholesale kirana suppliers."
+      "description": "Shop-scoped wholesale kirana suppliers."
     },
-    "/items/{itemId}": {
+    "/shops/{shopId}/items/{itemId}": {
       "schema": { "$ref": "#/entities/Item" },
-      "description": "Owner-scoped kirana catalog items with live stock."
+      "description": "Shop-scoped kirana catalog items with live stock."
     },
-    "/customers/{customerId}": {
+    "/shops/{shopId}/customers/{customerId}": {
       "schema": { "$ref": "#/entities/Customer" },
-      "description": "Owner-scoped khata customers with udhaar balances and phone numbers."
+      "description": "Shop-scoped khata customers with udhaar balances and phone numbers."
     },
-    "/transactions/{transactionId}": {
+    "/shops/{shopId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
-      "description": "Owner-scoped confirmed counter bills with voice transcripts."
+      "description": "Shop-scoped confirmed counter bills logged by owners or workers."
     }
   }
 }

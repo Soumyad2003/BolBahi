@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Receipt, RotateCcw } from 'lucide-react';
+import { CheckCircle2, ExternalLink, Receipt, RotateCcw, StickyNote } from 'lucide-react';
 import type {
   CustomerDoc,
   DraftBill,
@@ -9,13 +9,16 @@ import type {
   SupplierDoc,
   TransactionDoc,
 } from '../../shared/types';
+import { shouldOfferWhatsappReceipt } from '../../shared/shopUtils';
 import { buildWhatsappReceiptUrl, formatINR } from '../utils/voiceAndWhatsapp';
 import { DraftBillCard } from './DraftBillCard';
 import { LowStockAlertBanner } from './LowStockAlertBanner';
 import { RestockDraftCard } from './RestockDraftCard';
+import { TransactionNoteEditor } from './TransactionNoteEditor';
 import { VoiceScratchpad } from './VoiceScratchpad';
 
 interface CounterTabProps {
+  shopName: string;
   draft: DraftBill | null;
   catalogItems: ItemDoc[];
   customers: CustomerDoc[];
@@ -32,10 +35,13 @@ interface CounterTabProps {
   onParserModeChange: (mode: ParserMode) => void;
   onProcessUtterance: (utterance: string) => Promise<void>;
   onSelectAmbiguousCustomer: (customerId: string) => void;
+  onUpdateNewCustomer: (field: 'name' | 'phone', value: string) => void;
   onUpdateUnknownRate: (lineId: string, newRate: number, saveToCatalog: boolean) => void;
   onUpdateLineQty: (lineId: string, newQty: number) => void;
   onRemoveLine: (lineId: string) => void;
   onUpdatePayment: (field: 'cashPaid' | 'upiPaid', amount: number) => void;
+  onUpdateDraftNote: (note: string) => void;
+  onUpdateTransactionNote: (transactionId: string, note: string) => Promise<void>;
   onConfirmDraft: () => Promise<void>;
   onCancelDraft: () => void;
   onDraftRestockFromAlerts: () => void;
@@ -62,6 +68,7 @@ function formatTime(ms?: number): string {
 }
 
 export function CounterTab({
+  shopName,
   draft,
   catalogItems,
   customers,
@@ -78,10 +85,13 @@ export function CounterTab({
   onParserModeChange,
   onProcessUtterance,
   onSelectAmbiguousCustomer,
+  onUpdateNewCustomer,
   onUpdateUnknownRate,
   onUpdateLineQty,
   onRemoveLine,
   onUpdatePayment,
+  onUpdateDraftNote,
+  onUpdateTransactionNote,
   onConfirmDraft,
   onCancelDraft,
   onDraftRestockFromAlerts,
@@ -139,6 +149,14 @@ export function CounterTab({
                       ? ` · Change ${formatINR(lastSavedTx.changeToReturn)}`
                       : ''}
                   </p>
+                  {lastSavedTx.note && (
+                    <p className="text-xs text-emerald-950/90 mt-1.5 inline-flex items-center gap-1.5 bg-white/70 border border-emerald-200 rounded-lg px-2.5 py-1">
+                      <StickyNote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>
+                        <span className="font-semibold">Note:</span> {lastSavedTx.note}
+                      </span>
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -154,20 +172,19 @@ export function CounterTab({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <a
-                href={buildWhatsappReceiptUrl(lastSavedTx)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[48px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-base inline-flex items-center gap-2 transition-colors"
-              >
-                <ExternalLink className="w-4 h-4" />
-                <span>Open WhatsApp Receipt</span>
-              </a>
-              <span className="text-xs text-emerald-800">
-                Includes UPI link: bolbahi.kirana@upi
-              </span>
-            </div>
+            {shouldOfferWhatsappReceipt(lastSavedTx) && (
+              <div className="flex flex-wrap items-center gap-3">
+                <a
+                  href={buildWhatsappReceiptUrl(lastSavedTx, shopName)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="min-h-[48px] px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-base inline-flex items-center gap-2 transition-colors"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  <span>Open WhatsApp Receipt</span>
+                </a>
+              </div>
+            )}
           </section>
         )}
 
@@ -183,6 +200,7 @@ export function CounterTab({
         {/* Editable Supplier-Grouped Restock Draft Card */}
         {restockDraft && (
           <RestockDraftCard
+            shopName={shopName}
             restockDraft={restockDraft}
             suppliers={suppliers}
             receivingGroupKey={receivingGroupKey}
@@ -203,10 +221,12 @@ export function CounterTab({
             catalogItems={catalogItems}
             confirming={confirmingBill}
             onSelectAmbiguousCustomer={onSelectAmbiguousCustomer}
+            onUpdateNewCustomer={onUpdateNewCustomer}
             onUpdateUnknownRate={onUpdateUnknownRate}
             onUpdateLineQty={onUpdateLineQty}
             onRemoveLine={onRemoveLine}
             onUpdatePayment={onUpdatePayment}
+            onUpdateNote={onUpdateDraftNote}
             onConfirm={onConfirmDraft}
             onCancel={onCancelDraft}
           />
@@ -215,8 +235,8 @@ export function CounterTab({
             <Receipt className="w-8 h-8 text-stone-400 mx-auto" />
             <h2 className="text-lg font-semibold text-stone-900">Counter Ready for Next Bill</h2>
             <p className="text-base text-stone-600 max-w-md mx-auto">
-              Dictate a sale above or tap any Quick-Speak test utterance. Every sale stays in
-              Unconfirmed Draft until you confirm.
+              Dictate or type a sale above to draft a bill. Every sale stays in Unconfirmed Draft
+              until you confirm.
             </p>
           </div>
         ) : null}
@@ -245,6 +265,7 @@ export function CounterTab({
                     <p className="text-xs text-stone-500 mt-0.5">
                       {formatTime(tx.createdAtMs)} · {tx.items.length}{' '}
                       {tx.items.length === 1 ? 'item' : 'items'} · {tx.dateKey}
+                      {tx.createdByName ? ` · by ${tx.createdByName}` : ''}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -276,19 +297,31 @@ export function CounterTab({
                   &ldquo;{tx.transcript}&rdquo;
                 </p>
 
+                <TransactionNoteEditor
+                  transactionId={tx.id}
+                  note={tx.note}
+                  onSaveNote={onUpdateTransactionNote}
+                />
+
                 <div className="flex items-center justify-between pt-1">
-                  <span className="text-xs text-stone-500 truncate max-w-[60%]">
+                  <span
+                    className={`text-xs text-stone-500 truncate ${
+                      shouldOfferWhatsappReceipt(tx) ? 'max-w-[60%]' : 'max-w-full'
+                    }`}
+                  >
                     {tx.items.map((it) => `${it.qty} ${it.unit} ${it.name}`).join(', ')}
                   </span>
-                  <a
-                    href={buildWhatsappReceiptUrl(tx)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 whitespace-nowrap"
-                  >
-                    <span>WhatsApp</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  {shouldOfferWhatsappReceipt(tx) && (
+                    <a
+                      href={buildWhatsappReceiptUrl(tx, shopName)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-sm font-semibold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1 whitespace-nowrap"
+                    >
+                      <span>WhatsApp</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
                 </div>
               </li>
             ))}

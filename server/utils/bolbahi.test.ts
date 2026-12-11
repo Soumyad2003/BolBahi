@@ -265,7 +265,7 @@ test('0-Token Pre-Router handles CONFIRM_BILL, QUERY_GALLA, QUERY_RESTOCK, QUERY
   assert.match(noise?.bannerMessage ?? '', /Awaaz clear nahi aayi/);
 });
 
-test('Demo Pill 1 multi-item Hinglish utterance parses into all 3 items with exact ₹608 total', () => {
+test('Multi-item Hinglish utterance parses into all 3 items with exact ₹608 total', () => {
   const utterance =
     'Rajesh Sharma ke khate mein 5 kilo Aashirvaad atta, 2 litre Fortune tel, aur 1 Tata namak likho, 300 cash diye baaki udhaar';
   const parsed = parseWithLocalFallback({
@@ -739,80 +739,87 @@ test('Voice ORDER_RESTOCK works for quick replies, itemized orders, active draft
   assert.equal(cancelRestock?.restockDraft, null);
 });
 
-test('Instant Demo localDemoStore handles billing, low-stock alerts, undo, udhaar, restock, and add customer offline', async () => {
+test('Production shopUtils and WhatsApp message builders use real shopName with zero hardcoded demo UPI', async () => {
+  const { getTodayDateKey, makeDocId } = await import('../../shared/shopUtils.ts');
   const {
-    createSeedDemoState,
-    confirmDraftBillLocal,
-    undoTransactionLocal,
-    settleCustomerUdhaarLocal,
-    restockItemsBatchLocal,
-    addCustomerLocal,
-  } = await import('../../src/utils/localDemoStore.ts');
+    buildWhatsappReceiptUrl,
+    buildWhatsappKhataReminderUrl,
+    buildWhatsappRestockOrderUrl,
+    buildWhatsappRestockDraftUrl,
+  } = await import('../../src/utils/voiceAndWhatsapp.ts');
 
-  const seed = createSeedDemoState(1_700_000_000_000);
-  assert.equal(seed.items.length, 15);
-  assert.equal(seed.customers.length, 6);
-  assert.equal(seed.suppliers.length, 2);
-  assert.equal(seed.transactions.length, 3);
+  assert.match(getTodayDateKey(new Date('2026-04-08T10:00:00Z')), /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(makeDocId('shop_abc', 'walk-in'), 'shop_abc_walk-in');
 
-  // 1. Build & confirm a multi-item sale that drops Atta (12 -> 7) and Oil (6 -> 4) below threshold
-  const draft = buildNewDraftBill({
-    customerQuery: 'Rajesh Sharma',
-    extractedItems: [
-      { rawName: 'Aashirvaad atta', matchedSlug: 'atta', qty: 5, unit: 'kg', overridePrice: null },
-      { rawName: 'Fortune tel', matchedSlug: 'tel', qty: 2, unit: 'L', overridePrice: null },
-      { rawName: 'Tata namak', matchedSlug: 'namak', qty: 1, unit: 'pkt', overridePrice: null },
+  const sampleTx = {
+    id: 'tx_1',
+    shopId: 'shop_abc',
+    ownerId: 'shop_abc',
+    createdByUid: 'uid_owner',
+    createdByName: 'Owner',
+    customerId: 'shop_abc_rajesh',
+    customerName: 'Rajesh Sharma',
+    customerPhone: '9876543210',
+    transcript: 'Rajesh Sharma 5 kilo atta 300 cash',
+    items: [
+      {
+        itemId: 'shop_abc_atta',
+        slug: 'atta',
+        name: 'Aashirvaad Atta',
+        qty: 5,
+        unit: 'kg',
+        unitPrice: 52,
+        gstPercent: 5,
+        lineTotal: 260,
+        gstIncluded: 12.38,
+      },
     ],
-    cashPaid: 300,
+    total: 260,
+    gstIncluded: 12.38,
+    cashPaid: 200,
     upiPaid: 0,
-    isUdhaar: true,
-    transcript: 'Rajesh Sharma 5 kilo atta 2 litre tel 1 namak 300 cash',
-    parserSource: 'fallback',
-    catalog: seed.items,
-    customers: seed.customers,
-  });
+    newUdhaar: 60,
+    changeToReturn: 0,
+    parserSource: 'fallback' as const,
+    status: 'confirmed' as const,
+    dateKey: '2026-04-08',
+    createdAtMs: 1_700_000_000_000,
+  };
 
-  const confirmed = confirmDraftBillLocal(seed, draft, 1_700_000_060_000);
-  assert.equal(confirmed.nextState.transactions.length, 4);
-  assert.equal(confirmed.transaction.total, 608);
-  assert.equal(confirmed.nextState.items.find((i) => i.slug === 'atta')?.stock, 7);
-  assert.equal(confirmed.nextState.items.find((i) => i.slug === 'tel')?.stock, 4);
-  assert.equal(
-    confirmed.nextState.customers.find((c) => c.slug === 'rajesh-sharma')?.udhaarBalance,
-    728
+  const receiptUrl = decodeURIComponent(buildWhatsappReceiptUrl(sampleTx, 'Gupta Kirana Store'));
+  assert.match(receiptUrl, /Gupta Kirana Store — Bill Receipt/);
+  assert.doesNotMatch(receiptUrl, /bolbahi\.kirana@upi/i);
+
+  const reminderUrl = decodeURIComponent(
+    buildWhatsappKhataReminderUrl(MOCK_CUSTOMERS[0], 'Gupta Kirana Store')
   );
-  assert.equal(confirmed.lowStockAlerts.length, 2);
-  assert.equal(confirmed.lowStockAlerts[0].suggestedOrderQty, 13);
-  assert.equal(confirmed.lowStockAlerts[1].suggestedOrderQty, 12);
+  assert.match(reminderUrl, /Gupta Kirana Store/);
+  assert.doesNotMatch(reminderUrl, /bolbahi\.kirana@upi/i);
 
-  // 2. Undo restores stock, udhaar, and removes transaction
-  const undone = undoTransactionLocal(confirmed.nextState, confirmed.undoPayload);
-  assert.equal(undone.transactions.length, 3);
-  assert.equal(undone.items.find((i) => i.slug === 'atta')?.stock, 12);
-  assert.equal(undone.customers.find((c) => c.slug === 'rajesh-sharma')?.udhaarBalance, 420);
+  const restockUrl = decodeURIComponent(
+    buildWhatsappRestockOrderUrl(MOCK_SUPPLIERS[0], [MOCK_ITEMS[1]], 'Gupta Kirana Store')
+  );
+  assert.match(restockUrl, /Gupta Kirana Store/);
 
-  // 3. Batch restock increments stock atomically
-  const attaItem = confirmed.nextState.items.find((i) => i.slug === 'atta')!;
-  const telItem = confirmed.nextState.items.find((i) => i.slug === 'tel')!;
-  const restocked = restockItemsBatchLocal(confirmed.nextState, [
-    { item: attaItem, addedQty: 13 },
-    { item: telItem, addedQty: 12 },
-  ]);
-  assert.equal(restocked.items.find((i) => i.slug === 'atta')?.stock, 20);
-  assert.equal(restocked.items.find((i) => i.slug === 'tel')?.stock, 16);
-
-  // 4. Settle udhaar + add customer
-  const rajesh = restocked.customers.find((c) => c.slug === 'rajesh-sharma')!;
-  const settled = settleCustomerUdhaarLocal(restocked, rajesh.id, 228);
-  assert.equal(settled.customers.find((c) => c.slug === 'rajesh-sharma')?.udhaarBalance, 500);
-
-  const withNewCust = addCustomerLocal(settled, {
-    name: 'Anil Gupta',
-    phone: '9876501234',
-    aliases: ['gupta ji'],
-  });
-  assert.equal(withNewCust.customers.length, 7);
-  assert.equal(withNewCust.customers[6].name, 'Anil Gupta');
+  const draftUrl = decodeURIComponent(
+    buildWhatsappRestockDraftUrl(
+      MOCK_SUPPLIERS[0],
+      [
+        {
+          itemId: MOCK_ITEMS[1].id,
+          slug: MOCK_ITEMS[1].slug,
+          name: MOCK_ITEMS[1].name,
+          unit: MOCK_ITEMS[1].unit,
+          currentStock: 4,
+          reorderThreshold: 5,
+          orderQty: 12,
+          supplierId: MOCK_SUPPLIERS[0].id,
+        },
+      ],
+      'Gupta Kirana Store'
+    )
+  );
+  assert.match(draftUrl, /Gupta Kirana Store/);
 });
 
 test('Wispr Flow multi-line bulleted and numbered lists parse cleanly into items, customer, and payments', () => {
@@ -904,7 +911,254 @@ test('Wispr Flow multi-line bulleted and numbered lists parse cleanly into items
   );
 });
 
+test('Username/password helpers and Shop Invite Code validation match Firestore security constraints', async () => {
+  const {
+    normalizeUsername,
+    validateUsername,
+    validatePassword,
+    usernameToAuthEmail,
+    deriveUsernameFromEmail,
+    normalizeInviteCode,
+    validateInviteCode,
+    generateShopInviteCode,
+    generateShopId,
+    mapFirebaseAuthError,
+  } = await import('../../src/utils/authHelpers.ts');
 
+  assert.equal(normalizeUsername('  @Rajesh_Shop  '), 'rajesh_shop');
+  assert.equal(validateUsername('rajesh_shop'), null);
+  assert.ok(validateUsername('ab'));
+  assert.ok(validateUsername('bad user!'));
+  assert.equal(usernameToAuthEmail('  @Amit.Counter2 '), 'amit.counter2@bolbahi.shop');
 
+  assert.equal(validatePassword('123456'), null);
+  assert.ok(validatePassword('12345'));
 
+  assert.equal(deriveUsernameFromEmail('sharma.store@gmail.com', 'uid123'), 'sharma.store');
+  assert.match(deriveUsernameFromEmail(null, 'AbC123456'), /^user_abc123456$/);
+
+  const code = generateShopInviteCode();
+  assert.match(code, /^BOL-[A-Z0-9]{6}$/);
+  assert.equal(validateInviteCode(code), null);
+  assert.equal(normalizeInviteCode('  bol-7x4p92  '), 'BOL-7X4P92');
+  assert.ok(validateInviteCode('123'));
+
+  const shopId = generateShopId('Sharma Kirana Store', 1_700_000_000_000);
+  assert.match(shopId, /^[a-zA-Z0-9_-]{1,48}$/);
+
+  const notAllowed = mapFirebaseAuthError({ code: 'auth/operation-not-allowed' });
+  assert.equal(notAllowed.needsEmailPasswordProvider, true);
+  assert.match(notAllowed.message, /Email\/Password/i);
+
+  const badCred = mapFirebaseAuthError({ code: 'auth/invalid-credential' });
+  assert.equal(badCred.needsEmailPasswordProvider, undefined);
+  assert.match(badCred.message, /Incorrect username or password/i);
+});
+
+test('suggestCustomerVoiceAliases pre-fills Hinglish honorific aliases cleanly for full, female, titled, and honorific names', async () => {
+  const { suggestCustomerVoiceAliases } = await import('../../shared/shopUtils.ts');
+
+  assert.deepEqual(suggestCustomerVoiceAliases(' '), { prefilled: [], extraSuggestions: [] });
+
+  const amit = suggestCustomerVoiceAliases('Amit Gupta');
+  assert.deepEqual(amit.prefilled, ['amit gupta', 'amit', 'gupta ji', 'amit ji', 'amit bhai']);
+  assert.ok(amit.extraSuggestions.includes('gupta uncle'));
+  assert.ok(amit.extraSuggestions.includes('gupta sahab'));
+
+  const sunita = suggestCustomerVoiceAliases('Mrs. Sunita Verma');
+  assert.deepEqual(sunita.prefilled, ['sunita verma', 'sunita', 'verma ji', 'sunita ji', 'sunita didi']);
+  assert.ok(sunita.extraSuggestions.includes('verma aunty'));
+  assert.ok(sunita.extraSuggestions.includes('sunita bhabhi'));
+
+  // Avoid doubling trailing honorifics like "ji ji"
+  const sharmaJi = suggestCustomerVoiceAliases('Sharma ji');
+  assert.ok(sharmaJi.prefilled.includes('sharma ji'));
+  assert.ok(sharmaJi.prefilled.includes('sharma'));
+  assert.ok(!sharmaJi.prefilled.some((a) => a.includes('ji ji')));
+
+  // Single-word name
+  const raju = suggestCustomerVoiceAliases('Raju');
+  assert.deepEqual(raju.prefilled, ['raju', 'raju ji', 'raju bhai']);
+});
+
+test('Walk-in no-udhaar bills skip phone & WhatsApp, while new-udhaar bills require confirming name and 10-digit phone', async () => {
+  const {
+    draftNeedsNewCustomerDetails,
+    shouldOfferWhatsappReceipt,
+    validateNewUdhaarCustomerInput,
+  } = await import('../../shared/shopUtils.ts');
+
+  // Case 1: Unknown customer, no name, no udhaar -> defaults to Walk-in Customer, cash auto-filled, NO prompt, NO WhatsApp
+  const walkInParsed = parseWithLocalFallback({
+    utterance: '2 kilo atta',
+    activeDraft: null,
+    items: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  const walkInDraft = buildNewDraftBill({
+    customerQuery: walkInParsed.customerQuery,
+    extractedItems: walkInParsed.items,
+    cashPaid: walkInParsed.cashPaid,
+    upiPaid: walkInParsed.upiPaid,
+    isUdhaar: walkInParsed.isUdhaar,
+    transcript: '2 kilo atta',
+    parserSource: 'fallback',
+    catalog: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  assert.equal(walkInDraft.customerName, 'Walk-in Customer');
+  assert.equal(walkInDraft.isWalkIn, true);
+  assert.equal(walkInDraft.newUdhaar, 0);
+  assert.equal(walkInDraft.cashPaid, 104);
+  assert.equal(draftNeedsNewCustomerDetails(walkInDraft), false);
+  assert.equal(shouldOfferWhatsappReceipt(walkInDraft), false);
+
+  // Case 2: Unsaved customer spoken name + NO udhaar -> stays Walk-in Customer, NO prompt, NO WhatsApp
+  const namedWalkInParsed = parseWithLocalFallback({
+    utterance: 'Rohan Verma ko 2 kilo atta',
+    activeDraft: null,
+    items: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  const namedWalkInDraft = buildNewDraftBill({
+    customerQuery: namedWalkInParsed.customerQuery,
+    extractedItems: namedWalkInParsed.items,
+    cashPaid: namedWalkInParsed.cashPaid,
+    upiPaid: namedWalkInParsed.upiPaid,
+    isUdhaar: namedWalkInParsed.isUdhaar,
+    transcript: 'Rohan Verma ko 2 kilo atta',
+    parserSource: 'fallback',
+    catalog: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  assert.equal(namedWalkInDraft.customerName, 'Walk-in Customer');
+  assert.equal(namedWalkInDraft.isWalkIn, true);
+  assert.equal(namedWalkInDraft.pendingNewCustomerName, 'Rohan Verma');
+  assert.equal(namedWalkInDraft.newUdhaar, 0);
+  assert.equal(draftNeedsNewCustomerDetails(namedWalkInDraft), false);
+  assert.equal(shouldOfferWhatsappReceipt(namedWalkInDraft), false);
+
+  // Case 3: Unsaved customer spoken name + UDHAAR -> prompts to confirm name (pre-filled) + 10-digit phone
+  const newUdhaarParsed = parseWithLocalFallback({
+    utterance: 'Rohan Verma ko 2 kilo atta, 50 cash baaki udhaar',
+    activeDraft: null,
+    items: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  const newUdhaarDraft = buildNewDraftBill({
+    customerQuery: newUdhaarParsed.customerQuery,
+    extractedItems: newUdhaarParsed.items,
+    cashPaid: newUdhaarParsed.cashPaid,
+    upiPaid: newUdhaarParsed.upiPaid,
+    isUdhaar: newUdhaarParsed.isUdhaar,
+    transcript: 'Rohan Verma ko 2 kilo atta, 50 cash baaki udhaar',
+    parserSource: 'fallback',
+    catalog: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  assert.equal(newUdhaarDraft.isWalkIn, true);
+  assert.equal(newUdhaarDraft.pendingNewCustomerName, 'Rohan Verma');
+  assert.equal(newUdhaarDraft.newUdhaar, 54);
+  assert.equal(draftNeedsNewCustomerDetails(newUdhaarDraft), true);
+  assert.equal(shouldOfferWhatsappReceipt(newUdhaarDraft), true);
+  assert.match(buildSpokenBillSummary(newUdhaarDraft), /Rohan Verma.*phone number/i);
+
+  // Case 4: No name + UDHAAR -> prompts for BOTH name & phone, rejects blank/walk-in names
+  const anonUdhaarParsed = parseWithLocalFallback({
+    utterance: '2 kilo atta udhaar',
+    activeDraft: null,
+    items: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  const anonUdhaarDraft = buildNewDraftBill({
+    customerQuery: anonUdhaarParsed.customerQuery,
+    extractedItems: anonUdhaarParsed.items,
+    cashPaid: anonUdhaarParsed.cashPaid,
+    upiPaid: anonUdhaarParsed.upiPaid,
+    isUdhaar: anonUdhaarParsed.isUdhaar,
+    transcript: '2 kilo atta udhaar',
+    parserSource: 'fallback',
+    catalog: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  assert.equal(anonUdhaarDraft.isWalkIn, true);
+  assert.equal(anonUdhaarDraft.pendingNewCustomerName, '');
+  assert.equal(anonUdhaarDraft.newUdhaar, 104);
+  assert.equal(draftNeedsNewCustomerDetails(anonUdhaarDraft), true);
+  assert.match(buildSpokenBillSummary(anonUdhaarDraft), /naam aur 10-digit phone number/i);
+
+  assert.equal(validateNewUdhaarCustomerInput('', '9876543210').valid, false);
+  assert.equal(validateNewUdhaarCustomerInput('Walk-in Customer', '9876543210').valid, false);
+  assert.equal(validateNewUdhaarCustomerInput('Rohan Verma', '12345').valid, false);
+  assert.deepEqual(validateNewUdhaarCustomerInput('  Rohan   Verma ', '+91 98765-43210'), {
+    valid: true,
+    cleanName: 'Rohan Verma',
+    cleanPhone: '919876543210',
+    error: null,
+  });
+
+  // Case 5: Existing saved customer -> NO new-customer prompt, WhatsApp receipt IS offered
+  const savedDraft = buildNewDraftBill({
+    customerQuery: 'Rajesh Sharma',
+    extractedItems: [{ rawName: 'atta', matchedSlug: 'atta', qty: 2, unit: 'kg', overridePrice: null }],
+    cashPaid: 104,
+    upiPaid: 0,
+    isUdhaar: false,
+    transcript: 'Rajesh Sharma 2 kilo atta 104 cash',
+    parserSource: 'fallback',
+    catalog: MOCK_ITEMS,
+    customers: MOCK_CUSTOMERS,
+  });
+  assert.equal(savedDraft.isWalkIn, false);
+  assert.equal(draftNeedsNewCustomerDetails(savedDraft), false);
+  assert.equal(shouldOfferWhatsappReceipt(savedDraft), true);
+});
+
+test('Personal transaction notes normalize within 200 chars and stay strictly private from WhatsApp receipts', async () => {
+  const { MAX_TRANSACTION_NOTE_LENGTH, normalizeTransactionNote } = await import('../../shared/shopUtils.ts');
+  const { buildWhatsappReceiptUrl } = await import('../../src/utils/voiceAndWhatsapp.ts');
+
+  assert.equal(normalizeTransactionNote('   Sent via\n  son   Friday  '), 'Sent via son Friday');
+  assert.equal(normalizeTransactionNote(''), '');
+  assert.equal(normalizeTransactionNote(null), '');
+  assert.equal(
+    normalizeTransactionNote('a'.repeat(260)).length,
+    MAX_TRANSACTION_NOTE_LENGTH
+  );
+
+  const txWithPrivateNote = {
+    id: 'tx_private_note_1',
+    ownerId: 'shop1',
+    customerId: 'u_rajesh',
+    customerName: 'Rajesh Sharma',
+    customerPhone: '9876543210',
+    transcript: 'Rajesh Sharma 1 kilo atta 52 cash',
+    items: [
+      {
+        itemId: 'u_atta',
+        slug: 'atta',
+        name: 'Aashirvaad Atta',
+        qty: 1,
+        unit: 'kg',
+        unitPrice: 52,
+        gstPercent: 0,
+        lineTotal: 52,
+        gstIncluded: 0,
+      },
+    ],
+    total: 52,
+    gstIncluded: 0,
+    cashPaid: 52,
+    upiPaid: 0,
+    newUdhaar: 0,
+    changeToReturn: 0,
+    parserSource: 'fallback' as const,
+    dateKey: '2026-12-11',
+    note: 'SECRET_SHOPKEEPER_REMINDER_DO_NOT_SHARE',
+    status: 'confirmed' as const,
+  };
+
+  const waUrl = buildWhatsappReceiptUrl(txWithPrivateNote, 'Soumyadeep Kirana Store');
+  assert.ok(!waUrl.includes('SECRET_SHOPKEEPER_REMINDER_DO_NOT_SHARE'));
+});
 

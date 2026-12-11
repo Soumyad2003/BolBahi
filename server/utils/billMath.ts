@@ -6,6 +6,12 @@ import type {
   ItemDoc,
   ParserSource,
 } from '../../shared/types.ts';
+import {
+  draftNeedsNewCustomerDetails,
+  formatCustomerNameTitleCase,
+  isWalkInCustomerName,
+  validateNewUdhaarCustomerInput,
+} from '../../shared/shopUtils.ts';
 import { matchCatalogItem, matchCustomer } from './fuzzyMatch.ts';
 
 export function roundMoney(val: number): number {
@@ -155,9 +161,11 @@ export function buildNewDraftBill(params: {
   const walkIn = customers.find((c) => c.slug === 'walk-in') ?? null;
 
   let customerId: string | null = null;
-  let customerName = 'Walk-in Cash Customer';
+  let customerName = 'Walk-in Customer';
   let customerPhone = '';
   let prevUdhaar = 0;
+  let isWalkIn = true;
+  let pendingNewCustomerName = '';
   let ambiguousCustomers: DraftBill['ambiguousCustomers'] = [];
 
   if (custMatch.ambiguous.length > 1) {
@@ -168,16 +176,23 @@ export function buildNewDraftBill(params: {
       udhaarBalance: c.udhaarBalance,
     }));
     customerName = customerQuery?.trim() || 'Select Customer';
+    isWalkIn = false;
   } else if (custMatch.matched) {
+    const matchedWalkIn = custMatch.matched.slug === 'walk-in';
     customerId = custMatch.matched.id;
-    customerName = custMatch.matched.name;
+    customerName = matchedWalkIn ? 'Walk-in Customer' : custMatch.matched.name;
     customerPhone = custMatch.matched.phone;
     prevUdhaar = custMatch.matched.udhaarBalance;
-  } else if (walkIn) {
-    customerId = walkIn.id;
-    customerName = walkIn.name;
-    customerPhone = walkIn.phone;
-    prevUdhaar = walkIn.udhaarBalance;
+    isWalkIn = matchedWalkIn;
+  } else {
+    customerId = walkIn?.id ?? null;
+    customerName = 'Walk-in Customer';
+    customerPhone = '';
+    prevUdhaar = 0;
+    isWalkIn = true;
+    if (customerQuery && !isWalkInCustomerName(customerQuery)) {
+      pendingNewCustomerName = formatCustomerNameTitleCase(customerQuery);
+    }
   }
 
   // Merge duplicate matched catalog items cleanly
@@ -207,7 +222,7 @@ export function buildNewDraftBill(params: {
   let upiPaid = params.upiPaid !== null && Number.isFinite(params.upiPaid) ? Math.max(0, params.upiPaid) : 0;
 
   const noPaymentSpecified = params.cashPaid === null && params.upiPaid === null;
-  if (noPaymentSpecified && !isUdhaar && customerId === walkIn?.id && ambiguousCustomers.length === 0) {
+  if (noPaymentSpecified && !isUdhaar && isWalkIn && ambiguousCustomers.length === 0) {
     cashPaid = subtotal;
   }
 
@@ -226,6 +241,9 @@ export function buildNewDraftBill(params: {
     newUdhaar: 0,
     changeToReturn: 0,
     isUdhaar,
+    isWalkIn,
+    pendingNewCustomerName,
+    pendingNewCustomerPhone: '',
     transcript,
     parserSource,
     editedFields: [],
@@ -260,6 +278,7 @@ export function applyEditToDraftBill(params: {
     if (custMatch.ambiguous.length > 1) {
       updatedDraft.customerId = null;
       updatedDraft.customerName = customerQuery;
+      updatedDraft.isWalkIn = false;
       updatedDraft.ambiguousCustomers = custMatch.ambiguous.map((c) => ({
         id: c.id,
         name: c.name,
@@ -268,11 +287,18 @@ export function applyEditToDraftBill(params: {
       }));
       editedFields.push('customer');
     } else if (custMatch.matched) {
+      const matchedWalkIn = custMatch.matched.slug === 'walk-in';
       updatedDraft.customerId = custMatch.matched.id;
-      updatedDraft.customerName = custMatch.matched.name;
+      updatedDraft.customerName = matchedWalkIn ? 'Walk-in Customer' : custMatch.matched.name;
       updatedDraft.customerPhone = custMatch.matched.phone;
       updatedDraft.prevUdhaar = custMatch.matched.udhaarBalance;
+      updatedDraft.isWalkIn = matchedWalkIn;
+      updatedDraft.pendingNewCustomerName = '';
+      updatedDraft.pendingNewCustomerPhone = '';
       updatedDraft.ambiguousCustomers = [];
+      editedFields.push('customer');
+    } else if (!isWalkInCustomerName(customerQuery)) {
+      updatedDraft.pendingNewCustomerName = formatCustomerNameTitleCase(customerQuery);
       editedFields.push('customer');
     }
   }
@@ -335,6 +361,19 @@ export function buildSpokenBillSummary(draft: DraftBill, isEdit = false): string
     return `${missingRateItem.name} ka rate missing hai. Rate kitna lagana hai?`;
   }
 
+  if (draftNeedsNewCustomerDetails(draft)) {
+    const check = validateNewUdhaarCustomerInput(
+      draft.pendingNewCustomerName ?? '',
+      draft.pendingNewCustomerPhone ?? ''
+    );
+    if (!check.valid) {
+      if (check.cleanName && !isWalkInCustomerName(check.cleanName)) {
+        return `${check.cleanName} naye udhaar customer hain — naam confirm karein aur 10-digit phone number daalein.`;
+      }
+      return 'Udhaar ke liye naye customer ka naam aur 10-digit phone number daalein.';
+    }
+  }
+
   const paymentParts: string[] = [];
   if (draft.cashPaid > 0) paymentParts.push(`${draft.cashPaid} cash`);
   if (draft.upiPaid > 0) paymentParts.push(`${draft.upiPaid} UPI`);
@@ -347,5 +386,10 @@ export function buildSpokenBillSummary(draft: DraftBill, isEdit = false): string
     return `Bill update ho gaya. Naya total ${draft.total} rupaye. ${paymentSummary}. Confirm karein?`;
   }
 
-  return `${draft.customerName}: ${draft.items.length} ${draft.items.length === 1 ? 'item' : 'items'}, total ${draft.total} rupaye. ${paymentSummary}. Confirm karein?`;
+  const displayName =
+    draftNeedsNewCustomerDetails(draft) && draft.pendingNewCustomerName?.trim()
+      ? draft.pendingNewCustomerName.trim()
+      : draft.customerName;
+
+  return `${displayName}: ${draft.items.length} ${draft.items.length === 1 ? 'item' : 'items'}, total ${draft.total} rupaye. ${paymentSummary}. Confirm karein?`;
 }

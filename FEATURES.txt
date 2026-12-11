@@ -1,42 +1,81 @@
 ================================================================================
 BOLBAHI — VOICE-FIRST KIRANA BILLING, KHATA & RESTOCK COPILOT
-DETAILED FEATURE SPECIFICATION & DOCUMENTATION
+PRODUCTION FEATURE SPECIFICATION & DOCUMENTATION
 ================================================================================
 
 Overview
 --------
-BolBahi is a voice-first Hinglish billing, credit ledger (Khata), daily cashbox
-summary (Galla), and smart inventory restock web application built specifically
-for Indian kirana shopkeepers. It works immediately out of the box with zero
-login, zero database setup, and zero mandatory API keys, persisting all shop
-records in browser localStorage while offering optional Gemini Flash-Lite AI
-parsing and Gemini Text-to-Speech (TTS) read-back.
+BolBahi is a production voice-first Hinglish billing, credit ledger (Khata),
+daily cashbox summary (Galla), and smart inventory restock web application built
+for Indian kirana shopkeepers and their counter teams. All shop inventory,
+customers, wholesale suppliers, bills, and worker memberships sync live in Cloud
+Firestore with Firebase Authentication and shop-scoped role-based access control
+(RBAC), alongside optional Gemini Flash-Lite AI parsing and Gemini TTS read-back.
 
 
 ================================================================================
-1. VOICE SCRATCHPAD & MULTI-MODAL HINGLISH INPUT
+1. MULTI-WORKER SHOP AUTHENTICATION, RBAC & CLOUD FIRESTORE SYNC
 ================================================================================
 
-1.1 Multiple Ways to Enter Commands
+1.1 Authentication Modes (AuthScreen)
+- Sign In: Existing shop owners and counter workers sign in using their username
+  (@username) and password, or via Google Sign-In.
+- Create Shop: Shop owners create a new shared shop by providing Shop Name,
+  Owner Display Name, Username, and Password (or after signing in with Google).
+  - Generates a unique 6-character shop invite code (`BOL-XXXXXX`).
+  - Initializes the shop cleanly with only the built-in `Walk-in Cash Customer`
+    so counter cash billing works immediately with zero fake inventory or
+    placeholder credit balances.
+- Join Shop: Counter workers join an existing shop by entering the owner's
+  `BOL-XXXXXX` Shop Invite Code along with their Display Name, Username, and
+  Password (or Google account).
+- Strict Validation & Error Mapping: Client and Firestore rules validate
+  usernames (`3-30` chars, lowercase alphanumeric + `._-`), passwords (min 6
+  chars), and invite codes (`BOL-XXXXXX`), with clear inline feedback.
+
+1.2 Shop Team & Invite Management (ShopTeamModal)
+- Accessible from the header `Team (N)` button for all signed-in shop members.
+- Displays shop name, role badge (`Owner` or `Worker`), member count, and full
+  roster of active shop staff with display names and `@username` handles.
+- Owner-Only Controls:
+  - Copy Invite Code (1-click clipboard copy) to onboard new counter workers.
+  - Rotate Invite Code (generates a fresh `BOL-XXXXXX` code, deactivating the
+    previous code in `shopJoinCodes` atomically).
+  - Remove Worker (revokes a worker's `/shops/{shopId}/members/{uid}` document).
+
+1.3 Real-Time Cloud Sync & Security Rules (`firestore.rules`)
+- Live `onSnapshot` subscriptions keep Shop metadata, Team Members, Suppliers,
+  Items, Customers, and Transactions synchronized in real time across every
+  device logged into the same shop.
+- Default-deny Firestore security rules enforce:
+  - Non-listable private `/users/{userId}` profiles and `/shopJoinCodes/{code}`
+    invite documents.
+  - Invite-code-gated worker join preventing self-escalation to `owner`.
+  - Strict field whitelisting (`hasAll` / `hasOnly`), bounded arrays, server
+    timestamp integrity (`request.time`), and terminal transaction immutability
+    (`allow update: if false` on transactions; atomic undo deletes within the
+    5-second window).
+  - Optional unassigned supplier link (`supplierId: ""`) or verified shop-scoped
+    supplier existence on items.
+
+
+================================================================================
+2. VOICE SCRATCHPAD & MULTI-MODAL HINGLISH INPUT
+================================================================================
+
+2.1 Multiple Ways to Enter Commands
 - Wispr Flow / Keyboard Dictation Textarea: Auto-focused, large multi-line text
   input designed for hands-free dictation tools (like Wispr Flow) or typing.
   Press Enter to submit immediately (Shift+Enter for a newline).
 - Built-in Tap-to-Speak Microphone (Web Speech API): 64x64px tap-to-speak mic
   button configured for Indian English/Hinglish (`en-IN`) with live interim
-  transcripts and automatic submission on pause. Displays a helpful fallback
+  transcripts and automatic submission on pause. Displays a clear fallback
   notice if the browser does not support Web Speech API.
 - 2.5-Second Silence Auto-Submit Toggle: Optional checkbox that automatically
   submits dictated text after 2.5 seconds of inactivity (minimum 3 characters),
   enabling hands-free counter operation with Wispr Flow.
-- 5 Quick-Speak Demo Utterance Buttons: One-tap test buttons directly below the
-  scratchpad to demonstrate core flows instantly:
-  1) "Rajesh Sharma: Atta, Oil, Salt + Cash/Udhaar"
-  2) "Sharma ji (Ambiguous) + UPI Split"
-  3) "Voice Edit: Tel ₹155 kar do"
-  4) "Aaj ka galla batao"
-  5) "Aaj kya mangwana hai?"
 
-1.2 Multi-Line, Bulleted, Devanagari & Hinglish Normalization
+2.2 Multi-Line, Bulleted, Devanagari & Hinglish Normalization
 - Bulleted & Multi-Line List Support (Wispr Flow friendly): Handles pasted or
   dictated structured lists with newlines, hyphens (`-`), bullets (`•`, `*`),
   numbered lists (`1.`, `1)`), colons (`:`), and semicolons (`;`).
@@ -67,10 +106,10 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
 
 
 ================================================================================
-2. HYBRID 3-TIER PARSING ENGINE (0-TOKEN PRE-ROUTER + GEMINI + OFFLINE FALLBACK)
+3. HYBRID 3-TIER PARSING ENGINE (0-TOKEN PRE-ROUTER + GEMINI + OFFLINE FALLBACK)
 ================================================================================
 
-2.1 Tier 1: Zero-Token Local Pre-Router (Trie + Levenshtein)
+3.1 Tier 1: Zero-Token Local Pre-Router (Trie + Levenshtein)
 - Runs deterministically in Node.js before any LLM call (0 API tokens, instant
   response) using a word-level Trie (exact + sub-phrase matching) plus a
   Levenshtein fuzzy matcher for ASR/dictation typos (e.g., "ha behj do",
@@ -93,9 +132,9 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
      "Kul udhaar batao". Switches to Khata tab, optionally filtering directly
      to the spoken customer and announcing their balance.
 
-2.2 Tier 2: Optional Gemini Flash-Lite Structured JSON Parser
+3.2 Tier 2: Optional Gemini Flash-Lite Structured JSON Parser
 - Toggleable in the Voice Scratchpad header between "Gemini LLM" and "Offline"
-  (persisted in localStorage under `bolbahi_parser_mode`).
+  (UI preference persisted in `bolbahi_parser_mode`).
 - Uses `@google/genai` with strict JSON schema output (`responseMimeType:
   'application/json'`), minimal thinking budget, compact ~120-180 token prompts
   with zero chat history, and a 4-second timeout.
@@ -107,7 +146,7 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
 - Deterministic guardrail promotes pure item edits/removals to `ORDER_RESTOCK`
   whenever a Restock Draft is open without an active customer bill.
 
-2.3 Tier 3: Automatic Offline Local Hinglish Fallback Parser
+3.3 Tier 3: Automatic Offline Local Hinglish Fallback Parser
 - Runs automatically whenever the user selects "Offline" mode, when
   `GEMINI_API_KEY` is not set, or if a Gemini request times out or fails.
 - Header status badge dynamically reflects active engine:
@@ -121,18 +160,18 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
 
 
 ================================================================================
-3. VOICE-FIRST BILLING WORKFLOW & HARD MONEY SAFETY
+4. VOICE-FIRST BILLING WORKFLOW & HARD MONEY SAFETY
 ================================================================================
 
-3.1 Unconfirmed Draft Bill Pattern
+4.1 Unconfirmed Draft Bill Pattern
 - Every dictated sale lands in an "UNCONFIRMED DRAFT BILL · NOT SAVED YET"
   amber-bordered card first. Inventory and customer Khata are never modified
-  until the shopkeeper explicitly confirms (by saying "Haan, bhej do" or
+  until a shop member explicitly confirms (by saying "Haan, bhej do" or
   clicking "Confirm & Send WhatsApp").
 - Contextual placeholder hints dynamically guide the shopkeeper on what to say
   next based on whether a Draft Bill, Low-Stock Alert, or Restock Draft is open.
 
-3.2 Deterministic Indian Kirana Billing Math (Server-Side)
+4.2 Deterministic Indian Kirana Billing Math (Server-Side)
 - MRP-Inclusive GST Back-Calculation: Follows Indian retail kirana pricing
   rules where GST is included inside the MRP and NEVER added on top of the
   bill total:
@@ -152,25 +191,25 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
 - Duplicate Item Merging: Speaking the same catalog item twice in one utterance
   cleanly merges quantities into a single line item.
 
-3.3 Customer Disambiguation & Manual Switching
+4.3 Customer Disambiguation & Manual Switching
 - Ambiguous Customer Safety: If a spoken alias matches multiple customers
-  (e.g., "Sharma ji" matches both Rajesh Sharma and Vikram Sharma), BolBahi
-  blocks confirmation, speaks a disambiguation question ("Do Sharma ji hain —
-  Rajesh ya Vikram?"), and renders large selectable customer cards showing
-  name, masked last-4 phone digits, and previous Udhaar balance.
-- Change Customer Dropdown: Even when matched, the shopkeeper can switch the
-  draft bill to any saved customer or Walk-in Cash Customer via an inline
-  dropdown, triggering instant server recalculation.
+  (e.g., "Sharma ji"), BolBahi blocks confirmation, speaks a disambiguation
+  question, and renders large selectable customer cards showing name, masked
+  last-4 phone digits, and previous Udhaar balance.
+- Change Customer Dropdown: Even when matched, staff can switch the draft bill
+  to any saved customer or Walk-in Cash Customer via an inline dropdown,
+  triggering instant server recalculation.
 
-3.4 Unknown Item Handling & On-the-Fly Catalog Learning
-- If a dictated item is not in the catalog, it is added to the draft with a
-  "Rate Missing" badge and confirmation is safely blocked until a rate is given.
-- Inline Rate Entry + "Save to Catalog" Checkbox: Shopkeepers can enter the
-  per-unit rate directly inside the draft card and leave "Save to Catalog"
-  checked so the new item (with alias, unit, price, and default stock of 10) is
-  permanently added to their shop inventory on confirmation.
+4.4 Unknown Item Handling & On-the-Fly Catalog Learning
+- If a dictated item is not yet in the shop catalog, it is added to the draft
+  with a "Rate Missing" badge and confirmation is safely blocked until a rate
+  is entered.
+- Inline Rate Entry + "Save to Catalog" Checkbox: Enter the per-unit rate
+  directly inside the draft card and leave "Save to Catalog" checked so the new
+  item (with alias, unit, price, and initial stock of 10) is permanently saved
+  to Cloud Firestore inventory on confirmation.
 
-3.5 Voice & Touch Editing on Active Drafts
+4.5 Voice & Touch Editing on Active Drafts
 - Voice Edits: Supports natural Hinglish edits while a draft is open:
   - Price override: "Tel 155 rupaye kar do" or "Atta ka rate 55"
   - Quantity change: "Atta 3 kilo kar do"
@@ -183,243 +222,144 @@ parsing and Gemini Text-to-Speech (TTS) read-back.
   trash/remove button, and direct numeric inputs for Cash Paid and UPI Paid
   that recalculate totals via `/api/bill/calculate`.
 
-3.6 Projected Low-Stock Preview on Draft Lines
+4.6 Projected Low-Stock Preview on Draft Lines
 - Before confirming a bill, each line item checks projected remaining stock
   (`currentStock - draftQty`). If confirming the bill will leave an item at or
   below its reorder threshold, a non-blocking amber warning appears right under
-  that item line (e.g., "After bill: 7 kg left · Low stock (threshold 10 kg)").
+  that item line.
 
-3.7 Bill Confirmation, 5-Second Undo & Recent Bills Feed
-- Atomic Local Commit: Confirming a bill deducts stock for all catalog items,
-  adds any new "Save to Catalog" items, updates the customer's Udhaar balance
-  and `lastPaymentDaysAgo`, and prepends the timestamped transaction to the
-  ledger.
+4.7 Atomic Cloud Confirmation, 5-Second Undo & Recent Bills Feed
+- Atomic Firestore Write Batch: Confirming a bill deducts stock for catalog
+  items, creates any new "Save to Catalog" items, updates the customer's Udhaar
+  balance and `lastPaymentDaysAgo`, and writes the immutable transaction record
+  with `createdByUid` and `createdByName`.
 - 5-Second Undo Toast: Immediately after saving, a green "Bill Saved" banner
   displays a live countdown button (`Undo (5s)` -> `4s` -> ... -> `1s`).
-  Clicking Undo completely reverses the transaction: deletes the bill, restores
-  exact previous stock quantities, reverts the customer's Udhaar balance and
-  payment recency, and removes any newly auto-created catalog items.
-- Recent Bills Sidebar: Shows the 10 most recent confirmed bills on the Counter
-  tab with customer name, time, date, item count, total, Cash/UPI/Udhaar split,
-  original spoken transcript quote, itemized summary, and a 1-click WhatsApp
-  receipt link.
+  Clicking Undo executes an atomic rollback batch deleting the transaction,
+  restoring previous stock counts, reverting customer Udhaar, and removing any
+  newly auto-created catalog items.
+- Recent Bills Sidebar: Shows the 10 most recent confirmed bills with customer
+  name, worker attribution, time, date, item count, total, Cash/UPI/Udhaar
+  split, original spoken transcript quote, itemized summary, and a 1-click
+  WhatsApp receipt link.
 
 
 ================================================================================
-4. SMART LOW-STOCK ALERTS & VOICE-CONTROLLED RESTOCK ORDERING
+5. SMART LOW-STOCK ALERTS & VOICE-CONTROLLED RESTOCK ORDERING
 ================================================================================
 
-4.1 Post-Confirm Soft Low-Stock Alert Banner
+5.1 Post-Confirm Soft Low-Stock Alert Banner
 - Whenever confirming a bill causes one or more sold items to drop to or below
   their `reorderThreshold`, BolBahi displays a dismissible amber Low Stock
-  Notice banner and appends a spoken Hinglish heads-up ("Dhyan dein: Aashirvaad
-  Atta 7 kg kam ho gaye hain. Kya mangwa loon?").
-- Shows remaining stock, reorder threshold, and a smart suggested order
-  quantity for each flagged item using the formula:
+  Notice banner and appends a spoken Hinglish heads-up ("Kya mangwa loon?").
+- Computes smart suggested order quantities:
     suggestedOrderQty = ceil(max(2 * reorderThreshold - currentStock, reorderThreshold))
-- Shopkeepers can either tap "Draft Restock Order", dismiss ("Later"), or
-  simply reply by voice ("Haan mangwa lo", "Haan", or "20 kilo atta mangwa lo").
+- Staff can tap "Draft Restock Order", dismiss ("Later"), or reply by voice
+  ("Haan mangwa lo", "Haan", or "20 kilo atta mangwa lo").
 
-4.2 Editable Supplier-Grouped Restock Order Draft
-- Triggered from the Low-Stock Alert banner, quick voice replies ("Haan mangwa
-  lo", "Order kar do"), or itemized Hinglish voice orders ("20 kilo atta aur
-  10 litre tel mangwa lo").
-- Automatically groups all draft restock items by their linked wholesale
-  supplier (e.g., Agarwal Wholesale Traders, Metro FMCG Distributors), plus an
-  "Unassigned Supplier" bucket with an inline supplier selector dropdown.
-- Voice Editing on Open Restock Drafts:
-  - Change quantity: "Atta 25 kilo kar do"
-  - Add more items: "10 packet maggi bhi jod do"
-  - Remove an item: "Tel hata do" / "Maggi remove kar do"
-  - Cancel entire draft: "Cancel kar do"
-- Touch Editing Controls: 44x44px `-` / `+` quantity steppers, item remove
-  button, and supplier assignment dropdown.
-- Per-Supplier WhatsApp Order Sending: Each supplier group has a dedicated
-  "Send WhatsApp to <Supplier>" button that opens a pre-filled `wa.me` message
-  listing items, order quantities, and current stock levels, and marks that
-  supplier group with a "WhatsApp opened" checkmark badge.
-- One-Click Stock Receiving ("Mark Received (+Stock)"): Batch-adds the ordered
-  quantities for that supplier group directly into shop inventory, removes the
-  received items from the Restock Draft and active low-stock alerts, and speaks
-  a confirmation ("20 kg Aashirvaad Atta stock mein add ho gaya.").
+5.2 Editable Supplier-Grouped Restock Order Draft
+- Automatically groups draft restock items by linked wholesale supplier plus an
+  "Unassigned Supplier" bucket with an inline supplier assignment dropdown.
+- Supports voice edits ("Atta 25 kilo kar do", "10 packet maggi bhi jod do",
+  "Tel hata do", "Cancel kar do") and 44x44px touch `-`/`+` controls.
+- Per-Supplier WhatsApp Order Sending: Generates pre-filled `wa.me` messages
+  branded with the shop's real name and tracks "WhatsApp opened" per supplier.
+- One-Click Stock Receiving ("Mark Received (+Stock)"): Batch-increments stock
+  in Cloud Firestore for all items in that supplier group and clears alerts.
 
 
 ================================================================================
-5. KHATA (CREDIT LEDGER) & CUSTOMER DIRECTORY
+6. KHATA (CREDIT LEDGER) & CUSTOMER DIRECTORY
 ================================================================================
 
-5.1 Top Khata Summary & Search
-- Displays Total Khata Receivable ("Kul Udhaar") across all customers, count of
-  customers with pending credit, and count of saved phone numbers.
-- Real-time search bar filtering by customer name, voice alias (e.g., "sharma
-  ji", "didi", "bhai"), or phone number.
-- Voice-Filtered Mode: When invoked via voice ("Rajesh Sharma ka kitna baaki
-  hai?"), displays a green filter banner with a "Show All Customers" button and
-  auto-expands that customer's transaction history.
+6.1 Top Khata Summary & Search
+- Displays Total Khata Receivable ("Kul Udhaar"), count of customers with
+  pending credit, and count of saved phone numbers.
+- Real-time search bar filtering by customer name, voice alias, or phone number,
+  plus voice-filtered mode with a "Show All Customers" reset banner.
 
-5.2 Khata Ledger View (Default)
-- Displays all credit-eligible customers sorted highest Udhaar balance first.
-- Each customer card shows full name, phone number, days since last payment,
-  registered voice aliases, and prominent Udhaar balance.
-- Send Polite WhatsApp Reminder: One-tap button (shown when Udhaar > ₹0) that
-  opens WhatsApp pre-filled with a polite Hinglish reminder, outstanding amount,
-  days since last payment, and an embedded UPI payment link.
-- Record Payment (Udhaar Settlement): Inline settlement box pre-filled with the
-  full pending balance (editable for partial payments). Saving deducts the
-  received amount from the customer's Udhaar, resets `lastPaymentDaysAgo` to 0,
-  and announces confirmation ("Rajesh Sharma ka 200 rupaye jama ho gaya.").
+6.2 Khata Ledger View (Default)
+- Displays credit customers sorted highest Udhaar balance first with name,
+  phone, days since last payment, voice aliases, and Udhaar balance.
+- Send Polite WhatsApp Reminder: Opens a pre-filled Hinglish WhatsApp payment
+  reminder branded with your real shop name and pending amount.
+- Record Payment (Udhaar Settlement): Inline settlement form supporting partial
+  or full payments, updating Firestore atomically and announcing confirmation.
 - Expandable Voice Transcript History: Accordion per customer showing every
-  recorded bill with date, timestamp, total, verbatim spoken transcript quote,
-  and Cash/UPI/Udhaar breakdown.
+  confirmed bill with date, time, total, verbatim transcript, and payment split.
 
-5.3 All Customers & Phone Directory View
-- Segmented toggle switching between "Khata Ledger" and "All Customers (N)".
-- Responsive layout: Mobile card list (zero horizontal scroll) and Desktop
-  table showing Customer Name, +91 Phone Number, Voice Aliases, Udhaar Balance,
-  and Quick Actions.
-- Quick Contact Actions: One-tap "Copy" phone number button (with "Copied"
-  check confirmation) and direct `tel:+91...` "Call" button.
-
-5.4 Add New Customer Form
-- Inline form to add new customers with Name (required), 10-15 digit Phone
-  Number (optional, validated), and comma-separated Voice Aliases (e.g.,
-  "gupta ji, amit bhai"). Automatically adds lowercase full name and first name
-  as aliases so voice billing recognizes the new customer immediately.
+6.3 All Customers Directory & Add Customer Form
+- Segmented toggle between "Khata Ledger" and "All Customers (N)" with
+  zero-horizontal-scroll mobile cards, desktop table, 1-tap Copy phone, direct
+  `tel:+91...` Call button, and inline Add Customer form (Name, optional phone,
+  comma-separated voice aliases).
 
 
 ================================================================================
-6. GALLA (DAILY SUMMARY) & INVENTORY MANAGEMENT
+7. GALLA (DAILY SUMMARY), INVENTORY & WHOLESALE SUPPLIERS
 ================================================================================
 
-6.1 Aaj Ka Galla (Today's Sales KPIs)
-- Automatically aggregates all confirmed transactions matching today's local
-  date (`YYYY-MM-DD`) and displays:
-  - Total Bills count
-  - Total Sales (₹)
-  - Cash in Galla (₹)
-  - UPI / Online (₹)
-  - New Udhaar Today (₹)
+7.1 Aaj Ka Galla (Today's Sales KPIs)
+- Aggregates confirmed transactions matching today's local date (`YYYY-MM-DD`):
+  Total Bills, Total Sales (₹), Cash in Galla (₹), UPI / Online (₹), and New
+  Udhaar Today (₹).
 
-6.2 Low-Stock Restock Queue (Supplier-Grouped)
-- Automatically flags all inventory items where `stock <= reorderThreshold` and
-  displays a live red low-stock counter badge on the "Galla & Stock" nav tab
-  (both desktop header and mobile bottom navigation).
-- Groups flagged items by wholesale supplier with supplier phone number,
-  remaining stock vs. threshold, and a 1-click "Send Order on WhatsApp" button
-  that pre-computes suggested order quantities.
+7.2 Production Catalog & Supplier Management
+- Add Item Form (all shop members): Create real shop items with Name, Unit
+  (kg, L, pkt, pc, dozen, etc.), MRP Price (₹), GST % (0/5/12/18/28), Opening
+  Stock, Reorder Threshold, optional Wholesale Supplier link, and comma-separated
+  Hinglish voice aliases.
+- Add Supplier Form (shop owners): Create wholesale distributors with Supplier
+  Name and 10–15 digit WhatsApp phone number, immediately selectable on items
+  and restock drafts.
 
-6.3 Full Shop Inventory Management
-- Displays all shop items (15 pre-seeded + any custom items saved during
-  billing) with an "All / Low Stock" filter toggle, sorted with low-stock items
-  pinned at the top.
-- Responsive Design: Zero-horizontal-scroll mobile inventory cards and a full
-  desktop table showing Item Name, slug, unit, MRP Price, Included GST %, Live
-  Stock vs. Reorder Threshold, In Stock / Low Stock status, and a 1-click
-  `+10` Quick Restock button (adds 10 units immediately and speaks confirmation).
+7.3 Low-Stock Restock Queue & Full Shop Inventory
+- Live red low-stock badge on the "Galla & Stock" nav tab (desktop & mobile).
+- Supplier-grouped low-stock queue (including unassigned-supplier items) with
+  1-click WhatsApp restock ordering branded with your real shop name.
+- Filterable (`All` / `Low Stock`) responsive inventory cards & table with
+  1-click `+10` quick-restock buttons synced directly to Cloud Firestore.
 
 
 ================================================================================
-7. VOICE READ-BACK (TTS) & WHATSAPP / UPI INTEGRATIONS
+8. VOICE READ-BACK (TTS) & WHATSAPP INTEGRATIONS
 ================================================================================
 
-7.1 Dual-Engine Spoken Read-Back
-- Every action (new draft, edit, disambiguation, missing rate, bill saved,
-  undo, low-stock alert, restock draft, payment settlement, galla/khata query)
-  triggers a concise Hinglish spoken confirmation and shows a "BolBahi said:"
-  transcript card with a "Replay" button.
-- Global Mute / Voice On toggle in the sticky header (immediately stops active
-  audio/speech when muted).
-- Engine 1 — Optional Gemini TTS (`/api/tts`): Uses `gemini-3.8-flash-lite-tts`
-  (falling back to `gemini-2.5-flash-preview-tts`) with the `Kore` prebuilt
-  voice, automatic L16 PCM-to-WAV wrapping for browser playback, an in-memory
-  40-entry audio cache, 6.5-second timeout, and a 15-minute cooldown after 429
-  quota errors.
-- Engine 2 — Smart Browser SpeechSynthesis Fallback: Automatically picks
-  natural Indian voices (Google/Microsoft/Apple `en-IN` or `hi-IN`). Uses
-  `shared/hindiSpeech.ts` to convert Hinglish into Devanagari whenever speaking
-  through a `hi-IN` voice or clean Indian English phonetics for `en-IN` voices,
-  avoiding Chrome's silent-drop bug on rapid sequential speech.
+8.1 Dual-Engine Spoken Read-Back
+- Concise Hinglish spoken confirmations with a "BolBahi said:" replay banner
+  and global header Mute / Voice On toggle.
+- Engine 1 — Optional Gemini TTS (`/api/tts`): `gemini-3.8-flash-lite-tts`
+  (falling back to `gemini-2.5-flash-preview-tts`), `Kore` voice, PCM-to-WAV
+  conversion, 40-entry cache, 6.5s timeout, and 15-minute 429 cooldown.
+- Engine 2 — Smart Browser SpeechSynthesis Fallback: Indian `en-IN` / `hi-IN`
+  voice selection with Hinglish-to-Devanagari conversion (`shared/hindiSpeech.ts`).
 
-7.2 One-Click WhatsApp & UPI Deep Links
-- Customer Bill Receipt (`wa.me`): Formatted itemized receipt with quantities,
-  unit prices, line totals, MRP-inclusive GST note, Cash/UPI/Udhaar/Change
-  breakdown, and an embedded `upi://pay?pa=bolbahi.kirana@upi...` payment link
-  pre-filled with the payable amount.
+8.2 One-Click WhatsApp Deep Links (Real Shop Branding)
+- Customer Bill Receipt (`wa.me`): Itemized receipt with MRP-inclusive GST note,
+  Cash/UPI/Udhaar/Change breakdown, and your shop's actual name.
 - Polite Khata Reminder (`wa.me`): Friendly Hinglish payment reminder with
-  pending balance, days elapsed since last payment, and UPI deep link.
-- Wholesale Supplier Restock Orders (`wa.me`): Supplier-addressed Hinglish
-  order message listing items, order quantities, and current stock counts (from
-  both the Galla Restock Queue and the Counter Restock Draft Card).
+  pending balance, days elapsed, and your shop's actual name.
+- Wholesale Supplier Restock Orders (`wa.me`): Supplier-addressed order list
+  with order quantities, current stock counts, and your shop's actual name.
 
 
 ================================================================================
-8. LOCAL STORAGE PERSISTENCE, SEED CATALOG & DEMO RESET
-================================================================================
-
-8.1 Zero-Login Local Persistence
-- All shop data (items, customers, suppliers, transactions) is stored locally
-  in browser `localStorage` under `bolbahi_local_demo_v1` and survives page
-  reloads with zero authentication or database setup required.
-- Parser preference (`gemini` vs. `offline`) is saved under
-  `bolbahi_parser_mode`.
-
-8.2 Pre-Seeded Indian Kirana Dataset
-- 2 Wholesale Suppliers:
-  1) Agarwal Wholesale Traders (+91 9876500001)
-  2) Metro FMCG Distributors (+91 9876500002)
-- 15 Kirana Items (with Hinglish aliases, MRP prices, 0%/5%/12%/18% GST slabs,
-  initial stock, and reorder thresholds):
-  Aashirvaad Atta (₹52/kg), Fortune Refined Oil (₹160/L, low stock), Tata Salt
-  (₹28/pkt), India Gate Basmati Rice (₹95/kg), Toor Dal (₹150/kg, low stock),
-  Amul Taaza Milk (₹27/pkt), Sugar / Cheeni (₹46/kg), Tata Tea Gold (₹140/pkt),
-  Maggi Noodles (₹14/pkt, low stock), Parle-G Biscuit (₹10/pkt), Surf Excel
-  Small (₹20/pkt), Colgate Toothpaste (₹65/tube), Onion / Pyaaz (₹40/kg),
-  Potato / Aloo (₹32/kg), Eggs (₹7/pc).
-- 6 Pre-Seeded Customers (with intentional "Sharma ji" ambiguity for testing):
-  Rajesh Sharma (₹420 udhaar), Vikram Sharma (₹150 udhaar), Sunita Verma (₹185
-  udhaar), Raju Yadav (₹650 udhaar), Meena Nair (₹0 udhaar), and Walk-in Cash
-  Customer.
-- 3 Sample Confirmed Bills for today so Galla totals, Recent Bills, and Khata
-  transcript histories are populated on first launch.
-
-8.3 Two-Tap Safe Reset Demo Data
-- Header includes a "Reset Demo Data" button requiring two taps within 4.5
-  seconds ("Tap Again to Reset") to prevent accidental wipes, cleanly restoring
-  all seed items, customers, suppliers, and sample transactions.
-
-
-================================================================================
-9. RESPONSIVE UX, ACCESSIBILITY & ARCHITECTURE
+9. RESPONSIVE UX, ARCHITECTURE & DEPLOYMENT
 ================================================================================
 
 9.1 Mobile-First Shopkeeper UI
-- Desktop: Sticky top header with brand, live parser status badge, 3-tab
-  navigation (`Counter`, `Khata`, `Galla & Stock`), Mute toggle, and Reset Demo
-  Data control; 12-column Counter layout (7-col workspace + 5-col Recent Bills).
-- Mobile: Compact parser status strip in header, fixed bottom 3-tab navigation
-  bar (`BottomNav`), zero-horizontal-scroll card lists for Inventory and
-  Customer Directory, and >= 44px–54px touch targets throughout.
-- High-contrast tabular monospace numbers (`font-mono tabular-nums`) for all
-  rupee totals, stock counts, and phone numbers.
-- Global React `ErrorBoundary` with a clean reload recovery screen.
+- Desktop: Sticky header with brand, live parser badge, 3-tab navigation,
+  Team roster modal trigger, Mute toggle, and Sign Out; 12-column Counter
+  layout (7-col workspace + 5-col Recent Bills).
+- Mobile: Compact header status strip, fixed bottom 3-tab navigation bar,
+  zero-horizontal-scroll cards, >= 44px–54px touch targets, tabular monospace
+  rupee/stock typography, and global React `ErrorBoundary`.
 
-9.2 Backend Express API Endpoints (`server.ts`)
-- `GET /api/health` — Returns service health and whether an optional
-  `GEMINI_API_KEY` is configured (drives automatic offline default on startup).
-- `POST /api/voice/parse` — Runs the 3-tier pipeline (Pre-Router -> Gemini
-  Flash-Lite or Offline Fallback -> Deterministic Bill/Restock Math).
-- `POST /api/bill/calculate` — Deterministic server-side recalculation of line
-  totals, MRP-inclusive GST, Udhaar, and Change after manual UI edits.
-- `POST /api/tts` — Synthesizes Indian Hinglish/Hindi speech audio via Gemini
-  TTS with WAV conversion, caching, and graceful browser fallback signals.
-
-9.3 Containerization, Testing & Deployment Readiness
-- Single-Command Docker Support: Includes `app.dockerfile` (Node 22 Alpine,
-  production Vite build, health check on `/api/health`) and `docker-compose.yml`
-  running on port 3000 with zero required `.env` file.
-- Automated Unit Test Suite (`server/utils/bolbahi.test.ts`): Covers MRP-
-  inclusive GST math, split Cash/UPI/Udhaar/Change, Trie + Levenshtein offline
-  intents, Devanagari transliteration, Hinglish number normalization, multi-line
-  bulleted Wispr Flow lists, mid-sentence self-corrections, customer
-  disambiguation, low-stock restock math, and local demo store mutations.
+9.2 Backend Express API (`server.ts`) & Deployment
+- `GET /api/health`, `POST /api/voice/parse`, `POST /api/bill/calculate`,
+  `POST /api/tts`.
+- Production Docker packaging (`app.dockerfile` + `docker-compose.yml`) on
+  port 3000 with health check on `/api/health`.
+- Automated Node.js unit test suites (`firestore.rules.test.ts` and
+  `server/utils/bolbahi.test.ts`).
 ================================================================================

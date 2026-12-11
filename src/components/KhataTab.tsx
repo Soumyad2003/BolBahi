@@ -13,24 +13,30 @@ import {
   X,
 } from 'lucide-react';
 import type { CustomerDoc, TransactionDoc } from '../../shared/types';
+import { suggestCustomerVoiceAliases } from '../../shared/shopUtils';
 import { buildWhatsappKhataReminderUrl, formatINR } from '../utils/voiceAndWhatsapp';
+import { TransactionNoteEditor } from './TransactionNoteEditor';
 
 interface KhataTabProps {
+  shopName: string;
   customers: CustomerDoc[];
   transactions: TransactionDoc[];
   filterCustomerId: string | null;
   onClearFilterCustomer: () => void;
   onSettlePayment: (customer: CustomerDoc, amount: number) => Promise<void>;
   onAddCustomer: (data: { name: string; phone: string; aliases: string[] }) => Promise<void>;
+  onUpdateTransactionNote: (transactionId: string, note: string) => Promise<void>;
 }
 
 export function KhataTab({
+  shopName,
   customers,
   transactions,
   filterCustomerId,
   onClearFilterCustomer,
   onSettlePayment,
   onAddCustomer,
+  onUpdateTransactionNote,
 }: KhataTabProps) {
   const [viewMode, setViewMode] = useState<'ledger' | 'directory'>('ledger');
   const [searchQuery, setSearchQuery] = useState('');
@@ -44,14 +50,60 @@ export function KhataTab({
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newAliases, setNewAliases] = useState('');
+  const [aliasesManuallyEdited, setAliasesManuallyEdited] = useState(false);
   const [addError, setAddError] = useState<string | null>(null);
   const [addingCustomer, setAddingCustomer] = useState(false);
 
+  const aliasSuggestions = useMemo(() => suggestCustomerVoiceAliases(newName), [newName]);
+  const parsedCurrentAliases = useMemo(
+    () =>
+      newAliases
+        .split(',')
+        .map((a) => a.trim().toLowerCase())
+        .filter(Boolean),
+    [newAliases]
+  );
+  const availableQuickAliasChips = useMemo(() => {
+    const existing = new Set(parsedCurrentAliases);
+    return [...aliasSuggestions.prefilled, ...aliasSuggestions.extraSuggestions].filter(
+      (chip) => !existing.has(chip.toLowerCase())
+    );
+  }, [aliasSuggestions, parsedCurrentAliases]);
+
+  const handleNewNameChange = (nextName: string) => {
+    setNewName(nextName);
+    if (!aliasesManuallyEdited) {
+      const { prefilled } = suggestCustomerVoiceAliases(nextName);
+      setNewAliases(prefilled.join(', '));
+    }
+  };
+
+  const handleAppendSuggestedAlias = (alias: string) => {
+    const current = newAliases
+      .split(',')
+      .map((a) => a.trim())
+      .filter(Boolean);
+    if (current.some((a) => a.toLowerCase() === alias.toLowerCase())) return;
+    if (current.length >= 15) return;
+    setNewAliases([...current, alias].join(', '));
+    setAliasesManuallyEdited(true);
+  };
+
+  const handleResetSuggestedAliases = () => {
+    const { prefilled } = suggestCustomerVoiceAliases(newName);
+    setNewAliases(prefilled.join(', '));
+    setAliasesManuallyEdited(false);
+  };
+
   const activeMode = filterCustomerId ? 'ledger' : viewMode;
 
+  const savedCustomers = useMemo(
+    () => customers.filter((c) => c.slug !== 'walk-in'),
+    [customers]
+  );
+
   const visibleLedgerCustomers = useMemo(() => {
-    const nonWalkIn = customers.filter((c) => c.slug !== 'walk-in');
-    let list = nonWalkIn;
+    let list = savedCustomers;
 
     if (filterCustomerId) {
       list = list.filter((c) => c.id === filterCustomerId);
@@ -66,10 +118,10 @@ export function KhataTab({
     }
 
     return [...list].sort((a, b) => b.udhaarBalance - a.udhaarBalance);
-  }, [customers, filterCustomerId, searchQuery]);
+  }, [savedCustomers, filterCustomerId, searchQuery]);
 
   const directoryCustomers = useMemo(() => {
-    let list = [...customers];
+    let list = [...savedCustomers];
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
       list = list.filter(
@@ -79,26 +131,22 @@ export function KhataTab({
           c.aliases.some((a) => a.toLowerCase().includes(q))
       );
     }
-    return list.sort((a, b) => {
-      if (a.slug === 'walk-in') return 1;
-      if (b.slug === 'walk-in') return -1;
-      return a.name.localeCompare(b.name);
-    });
-  }, [customers, searchQuery]);
+    return list.sort((a, b) => a.name.localeCompare(b.name));
+  }, [savedCustomers, searchQuery]);
 
   const totalReceivable = useMemo(
-    () => customers.reduce((sum, c) => sum + c.udhaarBalance, 0),
-    [customers]
+    () => savedCustomers.reduce((sum, c) => sum + c.udhaarBalance, 0),
+    [savedCustomers]
   );
 
   const customersWithUdhaarCount = useMemo(
-    () => customers.filter((c) => c.udhaarBalance > 0).length,
-    [customers]
+    () => savedCustomers.filter((c) => c.udhaarBalance > 0).length,
+    [savedCustomers]
   );
 
   const customersWithPhoneCount = useMemo(
-    () => customers.filter((c) => c.phone.trim().length >= 10).length,
-    [customers]
+    () => savedCustomers.filter((c) => c.phone.trim().length >= 10).length,
+    [savedCustomers]
   );
 
   const handleConfirmSettle = async (customer: CustomerDoc) => {
@@ -150,6 +198,7 @@ export function KhataTab({
       setNewName('');
       setNewPhone('');
       setNewAliases('');
+      setAliasesManuallyEdited(false);
       setShowAddForm(false);
     } catch (err) {
       setAddError(err instanceof Error ? err.message : 'Failed to save customer.');
@@ -213,7 +262,7 @@ export function KhataTab({
                 }`}
               >
                 <Users className="w-4 h-4 shrink-0" />
-                <span>All Customers ({customers.length})</span>
+                <span>All Customers ({savedCustomers.length})</span>
               </button>
             </div>
           </div>
@@ -264,7 +313,7 @@ export function KhataTab({
                 {addError}
               </p>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label
                   htmlFor="new-customer-name"
@@ -277,7 +326,7 @@ export function KhataTab({
                   type="text"
                   required
                   value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
+                  onChange={(e) => handleNewNameChange(e.target.value)}
                   placeholder="e.g. Amit Gupta"
                   className="w-full min-h-[44px] px-3 rounded-lg border border-stone-300 bg-white text-base text-stone-900"
                 />
@@ -299,23 +348,55 @@ export function KhataTab({
                   className="w-full min-h-[44px] px-3 rounded-lg border border-stone-300 bg-white font-mono text-base text-stone-900"
                 />
               </div>
-              <div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
                 <label
                   htmlFor="new-customer-aliases"
-                  className="text-xs font-semibold text-stone-700 block mb-1"
+                  className="text-xs font-semibold text-stone-700"
                 >
-                  Voice Aliases (comma separated)
+                  Voice Aliases (auto-suggested, comma separated)
                 </label>
-                <input
-                  id="new-customer-aliases"
-                  type="text"
-                  value={newAliases}
-                  onChange={(e) => setNewAliases(e.target.value)}
-                  placeholder="gupta ji, amit bhai"
-                  className="w-full min-h-[44px] px-3 rounded-lg border border-stone-300 bg-white text-base text-stone-900"
-                />
+                {aliasesManuallyEdited && newName.trim().length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={handleResetSuggestedAliases}
+                    className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                  >
+                    Reset suggestions
+                  </button>
+                )}
               </div>
+              <input
+                id="new-customer-aliases"
+                type="text"
+                value={newAliases}
+                onChange={(e) => {
+                  setNewAliases(e.target.value);
+                  setAliasesManuallyEdited(true);
+                }}
+                placeholder="Auto-fills as you type the name (e.g. amit gupta, amit, gupta ji, amit bhai)"
+                className="w-full min-h-[44px] px-3 rounded-lg border border-stone-300 bg-white text-base text-stone-900"
+              />
             </div>
+
+            {availableQuickAliasChips.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <span className="text-xs font-medium text-stone-500 mr-1">Add more aliases:</span>
+                {availableQuickAliasChips.slice(0, 5).map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => handleAppendSuggestedAlias(chip)}
+                    className="min-h-[32px] px-2.5 rounded-lg border border-stone-300 bg-white hover:border-emerald-500 hover:bg-emerald-50 text-xs font-semibold text-stone-700 hover:text-emerald-800 transition-colors cursor-pointer"
+                  >
+                    + {chip}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <div className="flex items-center gap-2.5 pt-1">
               <button
                 type="submit"
@@ -328,6 +409,7 @@ export function KhataTab({
                 type="button"
                 onClick={() => {
                   setShowAddForm(false);
+                  setAliasesManuallyEdited(false);
                   setAddError(null);
                 }}
                 className="min-h-[44px] px-4 rounded-xl bg-stone-200 hover:bg-stone-300 text-stone-800 font-semibold text-sm cursor-pointer"
@@ -369,7 +451,7 @@ export function KhataTab({
                 Saved Customer Directory ({directoryCustomers.length})
               </h2>
               <p className="text-sm text-stone-500">
-                All saved customers with phone numbers and voice aliases
+                Regular and udhaar customers with phone numbers and voice aliases
               </p>
             </div>
           </div>
@@ -519,7 +601,9 @@ export function KhataTab({
         <section aria-label="Khata Customers" className="grid grid-cols-1 md:grid-cols-2 gap-5">
           {visibleLedgerCustomers.length === 0 ? (
             <div className="md:col-span-2 bg-white border border-stone-200 rounded-2xl p-8 text-center text-base text-stone-500">
-              No matching customers found.
+              {savedCustomers.length === 0
+                ? 'No regular Khata customers yet. Tap "Add Customer" above or save an udhaar bill to add one.'
+                : 'No matching customers found.'}
             </div>
           ) : (
             visibleLedgerCustomers.map((customer) => {
@@ -569,7 +653,7 @@ export function KhataTab({
                       {customer.udhaarBalance > 0 && (
                         <>
                           <a
-                            href={buildWhatsappKhataReminderUrl(customer)}
+                            href={buildWhatsappKhataReminderUrl(customer, shopName)}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="flex-1 min-h-[48px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
@@ -679,6 +763,11 @@ export function KhataTab({
                                 Cash {formatINR(tx.cashPaid)} · UPI {formatINR(tx.upiPaid)} · Udhaar
                                 +{formatINR(tx.newUdhaar)}
                               </p>
+                              <TransactionNoteEditor
+                                transactionId={tx.id}
+                                note={tx.note}
+                                onSaveNote={onUpdateTransactionNote}
+                              />
                             </div>
                           ))
                         )}

@@ -58,13 +58,14 @@ function extractPayments(normalized: string): {
 
 function extractCustomerQuery(rawUtterance: string, customers: CustomerDoc[]): string | null {
   const latinUtterance = transliterateDevanagariToLatin(rawUtterance);
-  // Pattern 1: "<Name> ke khate mein ..." or "<Name> ko ..."
-  const leadingMatch = latinUtterance.match(
-    /^([a-zA-Z\s]{2,40}?)\s+(?:ke\s+khate\s+mein|ke\s+khate\s+me|ke\s+khata\s+mein|ke\s+account\s+mein|ko|ka\s+bill|ke\s+naam)\b/i
-  );
+  // Pattern 1: "<Name> ke khate mein ..." or "<Name> ko ..." or "<Name>:" (Wispr Flow header)
+  const leadingMatch =
+    latinUtterance.match(
+      /^([a-zA-Z\s]{2,40}?)\s+(?:ke\s+khate\s+mein|ke\s+khate\s+me|ke\s+khata\s+mein|ke\s+account\s+mein|ko|ka\s+bill|ke\s+naam)\b/i
+    ) || latinUtterance.match(/^([a-zA-Z\s]{2,40}?)\s*:/);
   if (leadingMatch) {
     const candidate = leadingMatch[1].trim();
-    if (candidate && !/^(aaj|kal|ek|do|teen|char|panch|supplier|wholesaler|\d+)/i.test(candidate)) {
+    if (candidate && !/^(aaj|kal|ek|do|teen|char|panch|supplier|wholesaler|bill|order|item|items|\d+)/i.test(candidate)) {
       return candidate;
     }
   }

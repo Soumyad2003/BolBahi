@@ -7,35 +7,6 @@ import type {
 } from '../../shared/types';
 import { toDevanagariHindiSpeech, toHinglishSpeech } from '../../shared/hindiSpeech';
 
-export const DEMO_QUICK_SPEAK_PILLS = [
-  {
-    id: 'sale-split',
-    label: 'Rajesh Sharma: Atta, Oil, Salt + Cash/Udhaar',
-    utterance:
-      'Rajesh Sharma ke khate mein 5 kilo Aashirvaad atta, 2 litre Fortune tel, aur 1 Tata namak likho, 300 cash diye baaki udhaar',
-  },
-  {
-    id: 'ambiguous-upi',
-    label: 'Sharma ji (Ambiguous) + UPI Split',
-    utterance: 'Sharma ji ko 2 kilo chawal aur 1 Tata namak, 100 UPI kiya',
-  },
-  {
-    id: 'edit-price',
-    label: 'Voice Edit: Tel ₹155 kar do',
-    utterance: 'Tel 155 rupaye kar do',
-  },
-  {
-    id: 'query-galla',
-    label: 'Aaj ka galla batao',
-    utterance: 'Aaj ka galla batao',
-  },
-  {
-    id: 'query-restock',
-    label: 'Aaj kya mangwana hai?',
-    utterance: 'Aaj kya mangwana hai?',
-  },
-] as const;
-
 export function formatINR(amount: number): string {
   const rounded = Math.round((amount + Number.EPSILON) * 100) / 100;
   return Number.isInteger(rounded) ? `₹${rounded.toLocaleString('en-IN')}` : `₹${rounded.toFixed(2)}`;
@@ -101,7 +72,6 @@ function pickIndianVoice(
   });
   if (matches.length === 0) return undefined;
 
-  // Prefer natural Google / Microsoft / Apple Indian voices over generic fallbacks
   return (
     matches.find((v) => /google|swara|madhur|neerja|prabhat|lekha|rishi|veena|heera/i.test(v.name)) ||
     matches[0]
@@ -123,12 +93,10 @@ function speakWithBrowserSynthesis(text: string, lang: 'en-IN' | 'hi-IN'): void 
 
     if (lang === 'hi-IN') {
       if (hiVoice) {
-        // Devanagari text + verified hi-IN voice -> natural Hindi pronunciation
         spokenText = toDevanagariHindiSpeech(text);
         resolvedLang = hiVoice.lang || 'hi-IN';
         selectedVoice = hiVoice;
       } else if (enInVoice) {
-        // Device has no Hindi voice pack -> fall back cleanly to Indian English Hinglish
         spokenText = toHinglishSpeech(text);
         resolvedLang = enInVoice.lang || 'en-IN';
         selectedVoice = enInVoice;
@@ -137,9 +105,6 @@ function speakWithBrowserSynthesis(text: string, lang: 'en-IN' | 'hi-IN'): void 
         resolvedLang = 'hi-IN';
       }
     } else {
-      // Hinglish (en-IN) mode:
-      // Prefer an en-IN voice with Roman Hinglish; if unavailable, use hi-IN voice with Devanagari
-      // (never feed Roman text to a hi-IN voice or fall back to en-US when a Hindi voice exists).
       if (enInVoice) {
         spokenText = toHinglishSpeech(text);
         resolvedLang = enInVoice.lang || 'en-IN';
@@ -172,7 +137,6 @@ function speakWithBrowserSynthesis(text: string, lang: 'en-IN' | 'hi-IN'): void 
       if (activeUtterance === utterance) activeUtterance = null;
     };
 
-    // Short tick avoids Chrome's silent-drop bug when speak() runs synchronously after cancel()
     speakTimer = window.setTimeout(() => {
       speakTimer = null;
       try {
@@ -268,12 +232,18 @@ function sanitizePhone(phone: string): string {
   return phone.replace(/[^0-9]/g, '').slice(-10);
 }
 
-export function buildWhatsappReceiptUrl(tx: TransactionDoc): string {
+export function buildWhatsappReceiptUrl(
+  tx: TransactionDoc,
+  shopName: string = 'BolBahi'
+): string {
+  const cleanShop = shopName.trim() || 'BolBahi';
   const lines = [
-    `*BolBahi Kirana — Bill Receipt*`,
+    `*${cleanShop} — Bill Receipt*`,
     `Customer: ${tx.customerName}`,
     `----------------`,
-    ...tx.items.map((it) => `${it.name}: ${it.qty} ${it.unit} × ₹${it.unitPrice} = ₹${it.lineTotal}`),
+    ...tx.items.map(
+      (it) => `${it.name}: ${it.qty} ${it.unit} × ₹${it.unitPrice} = ₹${it.lineTotal}`
+    ),
     `----------------`,
     `*Total: ₹${tx.total}* (MRP incl. GST ₹${tx.gstIncluded})`,
   ];
@@ -283,9 +253,7 @@ export function buildWhatsappReceiptUrl(tx: TransactionDoc): string {
   if (tx.newUdhaar > 0) lines.push(`Added to Udhaar: ₹${tx.newUdhaar}`);
   if (tx.changeToReturn > 0) lines.push(`Change Returned: ₹${tx.changeToReturn}`);
 
-  const payableAmount = tx.newUdhaar > 0 ? tx.newUdhaar : tx.total;
-  const upiLink = `upi://pay?pa=bolbahi.kirana@upi&pn=BolBahi%20Kirana&am=${payableAmount}&cu=INR&tn=Bill`;
-  lines.push('', `Pay via UPI: ${upiLink}`, 'Dhanyavaad!');
+  lines.push('', 'Dhanyavaad!');
 
   const encoded = encodeURIComponent(lines.join('\n'));
   const phone = sanitizePhone(tx.customerPhone);
@@ -294,12 +262,15 @@ export function buildWhatsappReceiptUrl(tx: TransactionDoc): string {
     : `https://wa.me/?text=${encoded}`;
 }
 
-export function buildWhatsappKhataReminderUrl(customer: CustomerDoc): string {
-  const upiLink = `upi://pay?pa=bolbahi.kirana@upi&pn=BolBahi%20Kirana&am=${customer.udhaarBalance}&cu=INR&tn=Khata`;
+export function buildWhatsappKhataReminderUrl(
+  customer: CustomerDoc,
+  shopName: string = 'BolBahi'
+): string {
+  const cleanShop = shopName.trim() || 'BolBahi';
   const msg = [
     `Namaste ${customer.name} ji,`,
-    `BolBahi Kirana ki taraf se polite reminder: aapke khate mein ₹${customer.udhaarBalance} baaki hain (pichla payment ${customer.lastPaymentDaysAgo} din pehle hua tha).`,
-    `Aap UPI se aasani se bhej sakte hain: ${upiLink}`,
+    `${cleanShop} ki taraf se polite reminder: aapke khate mein ₹${customer.udhaarBalance} baaki hain.`,
+    `Please clear the pending balance at your convenience.`,
     `Dhanyavaad!`,
   ].join('\n');
 
@@ -309,10 +280,15 @@ export function buildWhatsappKhataReminderUrl(customer: CustomerDoc): string {
     : `https://wa.me/?text=${encodeURIComponent(msg)}`;
 }
 
-export function buildWhatsappRestockOrderUrl(supplier: SupplierDoc, lowItems: ItemDoc[]): string {
+export function buildWhatsappRestockOrderUrl(
+  supplier: SupplierDoc,
+  lowItems: ItemDoc[],
+  shopName: string = 'BolBahi'
+): string {
+  const cleanShop = shopName.trim() || 'BolBahi';
   const lines = [
     `Namaste ${supplier.name},`,
-    `BolBahi Kirana se aaj ka restock order:`,
+    `${cleanShop} se aaj ka restock order:`,
     ...lowItems.map((it) => {
       const orderQty = Math.max(it.reorderThreshold * 2 - it.stock, it.reorderThreshold);
       return `- ${it.name}: ${orderQty} ${it.unit} (Current stock: ${it.stock} ${it.unit})`;
@@ -328,12 +304,14 @@ export function buildWhatsappRestockOrderUrl(supplier: SupplierDoc, lowItems: It
 
 export function buildWhatsappRestockDraftUrl(
   supplier: SupplierDoc | null,
-  draftLines: RestockDraftLine[]
+  draftLines: RestockDraftLine[],
+  shopName: string = 'BolBahi'
 ): string {
+  const cleanShop = shopName.trim() || 'BolBahi';
   const greeting = supplier ? `Namaste ${supplier.name},` : 'Namaste,';
   const lines = [
     greeting,
-    `BolBahi Kirana se restock order:`,
+    `${cleanShop} se restock order:`,
     ...draftLines.map(
       (it) => `- ${it.name}: ${it.orderQty} ${it.unit} (Current stock: ${it.currentStock} ${it.unit})`
     ),

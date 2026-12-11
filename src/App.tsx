@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { Loader2 } from 'lucide-react';
 import type {
   CustomerDoc,
   DraftBill,
@@ -6,32 +8,49 @@ import type {
   LowStockAlertItem,
   ParserMode,
   RestockDraft,
+  ShopDoc,
+  ShopMemberDoc,
   SupplierDoc,
   TodayStats,
   TransactionDoc,
   UndoBillPayload,
+  UserProfileDoc,
   VoiceParseResponse,
 } from '../shared/types';
-import { getTodayDateKey } from '../shared/seedCatalog';
+import {
+  draftNeedsNewCustomerDetails,
+  getTodayDateKey,
+  MAX_TRANSACTION_NOTE_LENGTH,
+  shouldOfferWhatsappReceipt,
+  validateNewUdhaarCustomerInput,
+} from '../shared/shopUtils';
 import {
   buildPostConfirmLowStockSpeech,
   buildRestockDraftFromAlerts,
   buildRestockSpokenSummary,
 } from '../shared/restockMath';
+import { auth } from './firebase/config';
 import {
-  addCustomerLocal,
-  confirmDraftBillLocal,
-  loadLocalDemoState,
-  resetLocalDemoState,
-  restockItemLocal,
-  restockItemsBatchLocal,
-  saveLocalDemoState,
-  settleCustomerUdhaarLocal,
-  undoTransactionLocal,
-  type LocalDemoState,
-} from './utils/localDemoStore';
+  addCustomerCloud,
+  addItemCloud,
+  addSupplierCloud,
+  clearUserShopReference,
+  confirmDraftBillCloud,
+  getUserProfile,
+  leaveShopAsWorker,
+  removeShopWorker,
+  restockItemCloud,
+  restockItemsBatchCloud,
+  rotateShopInviteCode,
+  settleCustomerUdhaarCloud,
+  subscribeToShopData,
+  undoTransactionCloud,
+  updateTransactionNoteCloud,
+} from './firebase/shopService';
 import { speakHinglish, stopSpeaking } from './utils/voiceAndWhatsapp';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { AuthScreen } from './components/AuthScreen';
+import { ShopTeamModal } from './components/ShopTeamModal';
 import { Header, type ActiveTab, type ParserBadgeLabel } from './components/Header';
 import { CounterTab } from './components/CounterTab';
 import { KhataTab } from './components/KhataTab';
@@ -41,20 +60,21 @@ import { BottomNav } from './components/BottomNav';
 function BolBahiApp() {
   const [hasGeminiKey, setHasGeminiKey] = useState<boolean | null>(null);
 
-  const initialDemo = useMemo(() => loadLocalDemoState(), []);
-  const [items, setItems] = useState<ItemDoc[]>(initialDemo.items);
-  const [customers, setCustomers] = useState<CustomerDoc[]>(initialDemo.customers);
-  const [suppliers, setSuppliers] = useState<SupplierDoc[]>(initialDemo.suppliers);
-  const [transactions, setTransactions] = useState<TransactionDoc[]>(initialDemo.transactions);
-  const [resetting, setResetting] = useState(false);
+  // Auth & Multi-worker Shop State
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfileDoc | null>(null);
+  const [shop, setShop] = useState<ShopDoc | null>(null);
+  const [members, setMembers] = useState<ShopMemberDoc[]>([]);
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
 
-  const applyLocalDemoState = useCallback((next: LocalDemoState) => {
-    setItems(next.items);
-    setCustomers(next.customers);
-    setSuppliers(next.suppliers);
-    setTransactions(next.transactions);
-    saveLocalDemoState(next);
-  }, []);
+  // Live Firestore Shop Data State
+  const [items, setItems] = useState<ItemDoc[]>([]);
+  const [customers, setCustomers] = useState<CustomerDoc[]>([]);
+  const [suppliers, setSuppliers] = useState<SupplierDoc[]>([]);
+  const [transactions, setTransactions] = useState<TransactionDoc[]>([]);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('counter');
   const [filterCustomerId, setFilterCustomerId] = useState<string | null>(null);
@@ -109,6 +129,102 @@ function BolBahiApp() {
   const [undoSecondsLeft, setUndoSecondsLeft] = useState(0);
 
   const undoIntervalRef = useRef<number | null>(null);
+
+  // Firebase Auth listener (read-only profile lookup; AuthScreen handles creation atomically)
+  useEffect(() => {
+    let active = true;
+    const unsub = onAuthStateChanged(auth, async (nextUser) => {
+      if (!active) return;
+      if (!nextUser) {
+        setFirebaseUser(null);
+        setUserProfile(null);
+        setShop(null);
+        setMembers([]);
+        setItems([]);
+        setCustomers([]);
+        setSuppliers([]);
+        setTransactions([]);
+        setAuthReady(true);
+        return;
+      }
+
+      setFirebaseUser(nextUser);
+      try {
+        const profile = await getUserProfile(nextUser.uid);
+        if (!active) return;
+        setUserProfile(profile);
+      } catch (err) {
+        if (!active) return;
+        console.error('Failed to load user profile:', err);
+        setAuthNotice('Could not load your shop profile. Please sign in again.');
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Live Firestore Shop Subscriptions
+  useEffect(() => {
+    if (!firebaseUser || !userProfile?.shopId) return;
+
+    setCloudLoading(true);
+    let receivedInitialSnapshot = false;
+
+    const unsub = subscribeToShopData({
+      shopId: userProfile.shopId,
+      uid: firebaseUser.uid,
+      onShop: (nextShop) => {
+        setShop(nextShop);
+        if (!receivedInitialSnapshot) {
+          receivedInitialSnapshot = true;
+          setCloudLoading(false);
+        }
+      },
+      onMembers: (nextMembers) => setMembers(nextMembers),
+      onMembershipRevoked: () => {
+        setShop(null);
+        setMembers([]);
+        setItems([]);
+        setCustomers([]);
+        setSuppliers([]);
+        setTransactions([]);
+        setTeamModalOpen(false);
+        setAuthNotice(
+          'Your access to this shop ended. Enter a new Shop Invite Code or create your own shop.'
+        );
+        void clearUserShopReference(firebaseUser.uid, userProfile.displayName).catch(() => {});
+        setUserProfile((prev) =>
+          prev ? { ...prev, shopId: '', shopName: '', role: 'none' } : null
+        );
+      },
+      onSuppliers: (nextSuppliers) => setSuppliers(nextSuppliers),
+      onItems: (nextItems) => {
+        setItems(nextItems);
+        if (!receivedInitialSnapshot) {
+          receivedInitialSnapshot = true;
+          setCloudLoading(false);
+        }
+      },
+      onCustomers: (nextCustomers) => setCustomers(nextCustomers),
+      onTransactions: (nextTransactions) => setTransactions(nextTransactions),
+      onError: (err) => {
+        setCloudLoading(false);
+        console.error('Firestore listener error:', err);
+        setWarningBanner('Live shop sync interrupted. Check your connection or reload.');
+      },
+    });
+
+    const fallbackTimer = window.setTimeout(() => setCloudLoading(false), 3000);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
+  }, [firebaseUser, userProfile?.shopId, userProfile?.displayName]);
 
   // Check backend health / optional GEMINI_API_KEY availability
   useEffect(() => {
@@ -227,31 +343,53 @@ function BolBahiApp() {
   const handleConfirmDraft = useCallback(
     async (draftToConfirm?: DraftBill) => {
       const target = draftToConfirm ?? draft;
-      if (!target || confirmingBill) return;
+      if (!target || confirmingBill || !firebaseUser || !userProfile?.shopId) return;
       if (target.ambiguousCustomers.length > 1 || target.items.some((it) => it.rateMissing)) {
         return;
+      }
+
+      if (draftNeedsNewCustomerDetails(target)) {
+        const check = validateNewUdhaarCustomerInput(
+          target.pendingNewCustomerName ?? '',
+          target.pendingNewCustomerPhone ?? ''
+        );
+        if (!check.valid) {
+          setWarningBanner(
+            check.error || "Confirm the customer's name and 10-digit phone to save udhaar."
+          );
+          if (check.cleanName.length >= 2 && check.cleanPhone.length < 10) {
+            speak(`${check.cleanName} ka 10-digit phone number daalein udhaar save karne ke liye.`);
+          } else {
+            speak('Udhaar ke liye customer ka naam aur 10-digit phone number daalein pehle.');
+          }
+          return;
+        }
       }
 
       setConfirmingBill(true);
       setWarningBanner(null);
       try {
-        const localRes = confirmDraftBillLocal(
-          { items, customers, suppliers, transactions },
-          target
-        );
-        applyLocalDemoState(localRes.nextState);
+        const cloudRes = await confirmDraftBillCloud({
+          shopId: userProfile.shopId,
+          actorUid: firebaseUser.uid,
+          actorName: userProfile.displayName || userProfile.username,
+          draft: target,
+          catalogItems: items,
+          customers,
+          suppliers,
+        });
 
         setDraft(null);
-        setLastSavedTx(localRes.transaction);
-        setUndoPayload(localRes.undoPayload);
+        setLastSavedTx(cloudRes.transaction);
+        setUndoPayload(cloudRes.undoPayload);
         setUndoSecondsLeft(5);
-        setLowStockAlerts(localRes.lowStockAlerts);
-        if (localRes.lowStockAlerts.length > 0) {
-          speak(
-            `Bill save ho gaya. ${buildPostConfirmLowStockSpeech(localRes.lowStockAlerts)}`
-          );
-        } else {
+        setLowStockAlerts(cloudRes.lowStockAlerts);
+        if (cloudRes.lowStockAlerts.length > 0) {
+          speak(`Bill save ho gaya. ${buildPostConfirmLowStockSpeech(cloudRes.lowStockAlerts)}`);
+        } else if (shouldOfferWhatsappReceipt(cloudRes.transaction)) {
           speak('Bill save ho gaya. WhatsApp receipt ready hai.');
+        } else {
+          speak('Bill save ho gaya.');
         }
       } catch (err) {
         setWarningBanner(err instanceof Error ? err.message : 'Failed to save bill.');
@@ -259,16 +397,7 @@ function BolBahiApp() {
         setConfirmingBill(false);
       }
     },
-    [
-      draft,
-      confirmingBill,
-      items,
-      customers,
-      suppliers,
-      transactions,
-      applyLocalDemoState,
-      speak,
-    ]
+    [draft, confirmingBill, firebaseUser, userProfile, items, customers, suppliers, speak]
   );
 
   const handleProcessUtterance = useCallback(
@@ -369,18 +498,18 @@ function BolBahiApp() {
   );
 
   const handleUndoLastBill = async () => {
-    if (!undoPayload) return;
+    if (!undoPayload || !userProfile?.shopId) return;
     const payload = undoPayload;
     setUndoPayload(null);
     setUndoSecondsLeft(0);
     setLastSavedTx(null);
     setLowStockAlerts([]);
-    const restored = undoTransactionLocal(
-      { items, customers, suppliers, transactions },
-      payload
-    );
-    applyLocalDemoState(restored);
-    speak('Pichla bill undo ho gaya.');
+    try {
+      await undoTransactionCloud(userProfile.shopId, payload, userProfile.role === 'owner');
+      speak('Pichla bill undo ho gaya.');
+    } catch (err) {
+      setWarningBanner(err instanceof Error ? err.message : 'Failed to undo last bill.');
+    }
   };
 
   const handleDraftRestockFromAlerts = () => {
@@ -438,7 +567,7 @@ function BolBahiApp() {
   };
 
   const handleReceiveRestockSupplierGroup = async (groupKey: string, itemIds: string[]) => {
-    if (!restockDraft || receivingGroupKey) return;
+    if (!restockDraft || receivingGroupKey || !userProfile?.shopId) return;
     const linesToReceive = restockDraft.items.filter((l) => itemIds.includes(l.itemId));
     const entries = linesToReceive
       .map((line) => {
@@ -451,11 +580,7 @@ function BolBahiApp() {
 
     setReceivingGroupKey(groupKey);
     try {
-      const nextLocal = restockItemsBatchLocal(
-        { items, customers, suppliers, transactions },
-        entries
-      );
-      applyLocalDemoState(nextLocal);
+      await restockItemsBatchCloud(userProfile.shopId, entries);
       setRestockDraft((prev) => {
         if (!prev) return null;
         const remaining = prev.items.filter((l) => !itemIds.includes(l.itemId));
@@ -476,19 +601,33 @@ function BolBahiApp() {
     if (!draft) return;
     const selected = customers.find((c) => c.id === customerId);
     if (!selected) return;
+    const selectedIsWalkIn = selected.slug === 'walk-in';
     setWarningBanner(null);
     void recalculateOnServer(
       {
         ...draft,
+        isWalkIn: selectedIsWalkIn,
         customerId: selected.id,
-        customerName: selected.name,
-        customerPhone: selected.phone,
-        prevUdhaar: selected.udhaarBalance,
+        customerName: selectedIsWalkIn ? 'Walk-in Customer' : selected.name,
+        customerPhone: selectedIsWalkIn ? '' : selected.phone,
+        prevUdhaar: selectedIsWalkIn ? 0 : selected.udhaarBalance,
         ambiguousCustomers: [],
+        pendingNewCustomerName: selectedIsWalkIn ? draft.pendingNewCustomerName : '',
+        pendingNewCustomerPhone: selectedIsWalkIn ? draft.pendingNewCustomerPhone : '',
         editedFields: ['customer'],
       },
       true
     );
+  };
+
+  const handleUpdateNewCustomer = (field: 'name' | 'phone', value: string) => {
+    setWarningBanner(null);
+    setDraft((prev) => {
+      if (!prev) return null;
+      return field === 'name'
+        ? { ...prev, pendingNewCustomerName: value }
+        : { ...prev, pendingNewCustomerPhone: value };
+    });
   };
 
   const handleUpdateUnknownRate = (lineId: string, newRate: number, saveToCatalog: boolean) => {
@@ -527,34 +666,67 @@ function BolBahiApp() {
     });
   };
 
-  const handleResetDemo = async () => {
-    setResetting(true);
+  const handleUpdateDraftNote = (note: string) => {
+    const trimmed = note.slice(0, MAX_TRANSACTION_NOTE_LENGTH);
+    setDraft((prev) => (prev ? { ...prev, note: trimmed } : null));
+  };
+
+  const handleUpdateTransactionNote = async (transactionId: string, note: string) => {
+    if (!userProfile?.shopId) return;
     try {
-      setDraft(null);
-      setLowStockAlerts([]);
-      setRestockDraft(null);
-      setLastSavedTx(null);
-      setUndoPayload(null);
-      setUndoSecondsLeft(0);
-      setWarningBanner(null);
-      setFilterCustomerId(null);
-      setParserLabel(
-        parserMode === 'offline'
-          ? 'Offline Local'
-          : hasGeminiKey === false
-            ? 'Offline Fallback'
-            : 'Gemini Flash-Lite'
+      const savedNote = await updateTransactionNoteCloud(userProfile.shopId, transactionId, note);
+      setLastSavedTx((prev) =>
+        prev && prev.id === transactionId ? { ...prev, note: savedNote } : prev
       );
-      const fresh = resetLocalDemoState();
-      setItems(fresh.items);
-      setCustomers(fresh.customers);
-      setSuppliers(fresh.suppliers);
-      setTransactions(fresh.transactions);
-      speak('Demo data reset ho gaya.');
-    } finally {
-      setResetting(false);
+    } catch (err) {
+      setWarningBanner(err instanceof Error ? err.message : 'Failed to save bill note.');
     }
   };
+
+  const handleSignOut = async () => {
+    stopSpeaking();
+    setTeamModalOpen(false);
+    setDraft(null);
+    setRestockDraft(null);
+    setLowStockAlerts([]);
+    setLastSavedTx(null);
+    setUndoPayload(null);
+    setUndoSecondsLeft(0);
+    setWarningBanner(null);
+    setAuthNotice(null);
+    await signOut(auth);
+  };
+
+  // Loading auth state
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F5F5F4] flex items-center justify-center p-6">
+        <div className="flex items-center gap-3 text-stone-700 font-semibold">
+          <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
+          <span>Loading BolBahi...</span>
+        </div>
+      </div>
+    );
+  }
+
+  // Gate on AuthScreen when signed out or signed in without an active shop
+  if (!firebaseUser || !userProfile?.shopId) {
+    return (
+      <AuthScreen
+        signedInUser={firebaseUser}
+        existingProfile={userProfile}
+        noticeBanner={authNotice}
+        onAuthComplete={(profile) => {
+          setAuthNotice(null);
+          setUserProfile(profile);
+        }}
+        onSignOut={handleSignOut}
+      />
+    );
+  }
+
+  const activeShopName = shop?.name || userProfile.shopName || 'My Kirana Shop';
+  const isOwner = userProfile.role === 'owner';
 
   return (
     <div className="min-h-screen bg-[#F5F5F4] pb-24 md:pb-10 overflow-x-hidden">
@@ -573,14 +745,22 @@ function BolBahiApp() {
             return next;
           })
         }
-        onResetDemo={handleResetDemo}
-        resetting={resetting}
         lowStockCount={lowStockCount}
+        shopName={activeShopName}
+        memberCount={members.length}
+        onOpenTeamModal={() => setTeamModalOpen(true)}
+        onSignOut={() => void handleSignOut()}
       />
 
       <main className="max-w-6xl mx-auto px-3 sm:px-6 pt-4 sm:pt-7">
-        {activeTab === 'counter' ? (
+        {cloudLoading ? (
+          <div className="bg-white border border-stone-200 rounded-2xl p-10 flex flex-col items-center justify-center gap-3 text-stone-600">
+            <Loader2 className="w-6 h-6 animate-spin text-emerald-600" />
+            <p className="text-sm font-semibold">Syncing shop catalog &amp; Khata...</p>
+          </div>
+        ) : activeTab === 'counter' ? (
           <CounterTab
+            shopName={activeShopName}
             draft={draft}
             catalogItems={items}
             customers={customers}
@@ -597,10 +777,13 @@ function BolBahiApp() {
             onParserModeChange={handleParserModeChange}
             onProcessUtterance={handleProcessUtterance}
             onSelectAmbiguousCustomer={handleSelectAmbiguousCustomer}
+            onUpdateNewCustomer={handleUpdateNewCustomer}
             onUpdateUnknownRate={handleUpdateUnknownRate}
             onUpdateLineQty={handleUpdateLineQty}
             onRemoveLine={handleRemoveLine}
             onUpdatePayment={handleUpdatePayment}
+            onUpdateDraftNote={handleUpdateDraftNote}
+            onUpdateTransactionNote={handleUpdateTransactionNote}
             onConfirmDraft={() => handleConfirmDraft()}
             onCancelDraft={() => {
               setDraft(null);
@@ -626,41 +809,59 @@ function BolBahiApp() {
           />
         ) : activeTab === 'khata' ? (
           <KhataTab
+            shopName={activeShopName}
             customers={customers}
             transactions={transactions}
             filterCustomerId={filterCustomerId}
             onClearFilterCustomer={() => setFilterCustomerId(null)}
             onSettlePayment={async (customer, amt) => {
-              const nextLocal = settleCustomerUdhaarLocal(
-                { items, customers, suppliers, transactions },
-                customer.id,
-                amt
-              );
-              applyLocalDemoState(nextLocal);
-              speak(`${customer.name} ka ${amt} rupaye jama ho gaya.`);
+              try {
+                await settleCustomerUdhaarCloud(userProfile.shopId, customer, amt);
+                speak(`${customer.name} ka ${amt} rupaye jama ho gaya.`);
+              } catch (err) {
+                setWarningBanner(err instanceof Error ? err.message : 'Failed to settle payment.');
+              }
             }}
             onAddCustomer={async (data) => {
-              const nextLocal = addCustomerLocal(
-                { items, customers, suppliers, transactions },
-                data
-              );
-              applyLocalDemoState(nextLocal);
-              speak(`${data.name} customer list mein save ho gaye.`);
+              try {
+                await addCustomerCloud(userProfile.shopId, data);
+                speak(`${data.name} customer list mein save ho gaye.`);
+              } catch (err) {
+                setWarningBanner(err instanceof Error ? err.message : 'Failed to save customer.');
+              }
             }}
+            onUpdateTransactionNote={handleUpdateTransactionNote}
           />
         ) : (
           <GallaStockTab
+            shopName={activeShopName}
             todayStats={todayStats}
             items={items}
             suppliers={suppliers}
+            isOwner={isOwner}
             onQuickRestock={async (item, qty) => {
-              const nextLocal = restockItemLocal(
-                { items, customers, suppliers, transactions },
-                item.id,
-                qty
-              );
-              applyLocalDemoState(nextLocal);
-              speak(`${item.name} mein ${qty} ${item.unit} stock add ho gaya.`);
+              try {
+                await restockItemCloud(userProfile.shopId, item, qty);
+                speak(`${item.name} mein ${qty} ${item.unit} stock add ho gaya.`);
+              } catch (err) {
+                setWarningBanner(err instanceof Error ? err.message : 'Failed to update stock.');
+              }
+            }}
+            onAddItem={async (data) => {
+              try {
+                await addItemCloud(userProfile.shopId, firebaseUser.uid, data);
+                speak(`${data.name} inventory mein add ho gaya.`);
+              } catch (err) {
+                setWarningBanner(err instanceof Error ? err.message : 'Failed to add item.');
+              }
+            }}
+            onAddSupplier={async (data) => {
+              try {
+                await addSupplierCloud(userProfile.shopId, data);
+                speak(`${data.name} supplier list mein save ho gaya.`);
+              } catch (err) {
+                setWarningBanner(err instanceof Error ? err.message : 'Failed to add supplier.');
+              }
             }}
           />
         )}
@@ -673,6 +874,36 @@ function BolBahiApp() {
           if (tab !== 'khata') setFilterCustomerId(null);
         }}
         lowStockCount={lowStockCount}
+      />
+
+      <ShopTeamModal
+        open={teamModalOpen}
+        onClose={() => setTeamModalOpen(false)}
+        shop={shop}
+        profile={userProfile}
+        members={members}
+        onRotateInviteCode={async () => {
+          if (!shop || !firebaseUser) return;
+          await rotateShopInviteCode({
+            shopId: shop.id,
+            shopName: shop.name,
+            ownerUid: firebaseUser.uid,
+            oldCode: shop.inviteCode,
+          });
+        }}
+        onRemoveWorker={async (workerUid) => {
+          if (!shop) return;
+          await removeShopWorker(shop.id, workerUid);
+        }}
+        onLeaveShop={async () => {
+          if (!shop || !firebaseUser || !userProfile) return;
+          await leaveShopAsWorker(shop.id, firebaseUser.uid, userProfile.displayName);
+          setShop(null);
+          setMembers([]);
+          setUserProfile((prev) =>
+            prev ? { ...prev, shopId: '', shopName: '', role: 'none' } : null
+          );
+        }}
       />
     </div>
   );

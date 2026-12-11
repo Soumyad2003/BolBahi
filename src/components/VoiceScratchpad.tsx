@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Cpu, Mic, MicOff, Send, Sparkles, Volume2 } from 'lucide-react';
 import type { ParserMode } from '../../shared/types';
-import { DEMO_QUICK_SPEAK_PILLS } from '../utils/voiceAndWhatsapp';
 
 interface VoiceScratchpadProps {
   onProcessUtterance: (utterance: string) => Promise<void>;
@@ -309,7 +308,7 @@ export function VoiceScratchpad({
       {micUnsupported && (
         <p className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2.5">
           Browser Web Speech API is unavailable here — dictate directly into the text box with Wispr
-          Flow or tap any Quick-Speak test button below.
+          Flow or type your Hinglish command and press Enter.
         </p>
       )}
 
@@ -345,24 +344,6 @@ export function VoiceScratchpad({
           </button>
         </div>
       )}
-
-      {/* 5 Demo Quick-Speak Utterance Buttons */}
-      <div className="space-y-2 pt-1">
-        <p className="text-xs font-semibold text-stone-500">Quick-Speak Demo Utterances</p>
-        <div className="flex flex-wrap gap-2">
-          {DEMO_QUICK_SPEAK_PILLS.map((pill) => (
-            <button
-              key={pill.id}
-              type="button"
-              disabled={processing}
-              onClick={() => void handleSubmit(pill.utterance)}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl border border-stone-200 bg-stone-50 hover:bg-emerald-50 hover:border-emerald-300 text-left text-sm font-medium text-stone-800 transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {pill.label}
-            </button>
-          ))}
-        </div>
-      </div>
     </section>
   );
 }

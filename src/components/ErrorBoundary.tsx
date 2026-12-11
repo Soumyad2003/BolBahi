@@ -6,6 +6,25 @@ interface State {
   message: string;
 }
 
+function formatFriendlyError(rawMessage: string): string {
+  try {
+    const parsed = JSON.parse(rawMessage) as { error?: string; operationType?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      const lower = parsed.error.toLowerCase();
+      if (lower.includes('resource_exhausted') || lower.includes('quota')) {
+        return 'Cloud database daily quota was reached. Please wait for the daily reset or upgrade your Firestore plan.';
+      }
+      if (lower.includes('permission-denied') || lower.includes('insufficient permissions')) {
+        return 'Your account does not have permission for this shop action. Please sign in again or check with your shop owner.';
+      }
+      return `Database sync issue (${parsed.operationType || 'operation'}): ${parsed.error}`;
+    }
+  } catch {
+    // Plain error message
+  }
+  return rawMessage || 'An unexpected error occurred.';
+}
+
 export class ErrorBoundary extends React.Component<{ children: React.ReactNode }, State> {
   constructor(props: { children: React.ReactNode }) {
     super(props);
@@ -15,7 +34,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
-      message: error.message || 'An unexpected error occurred.',
+      message: formatFriendlyError(error.message || ''),
     };
   }
 
@@ -32,7 +51,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-base inline-flex items-center gap-2 transition-colors"
+              className="min-h-[48px] px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-base inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
               <RotateCcw className="w-5 h-5" />
               Reload BolBahi

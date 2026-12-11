@@ -1,6 +1,13 @@
-import { AlertTriangle, CheckCircle2, Trash2, UserCheck, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Phone, StickyNote, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import type { CustomerDoc, DraftBill, ItemDoc } from '../../shared/types';
 import { getProjectedStockAfterDraft } from '../../shared/restockMath';
+import {
+  draftNeedsNewCustomerDetails,
+  MAX_TRANSACTION_NOTE_LENGTH,
+  shouldOfferWhatsappReceipt,
+  suggestCustomerVoiceAliases,
+  validateNewUdhaarCustomerInput,
+} from '../../shared/shopUtils';
 import { formatINR } from '../utils/voiceAndWhatsapp';
 
 interface DraftBillCardProps {
@@ -9,10 +16,12 @@ interface DraftBillCardProps {
   catalogItems: ItemDoc[];
   confirming: boolean;
   onSelectAmbiguousCustomer: (customerId: string) => void;
+  onUpdateNewCustomer: (field: 'name' | 'phone', value: string) => void;
   onUpdateUnknownRate: (lineId: string, newRate: number, saveToCatalog: boolean) => void;
   onUpdateLineQty: (lineId: string, newQty: number) => void;
   onRemoveLine: (lineId: string) => void;
   onUpdatePayment: (field: 'cashPaid' | 'upiPaid', amount: number) => void;
+  onUpdateNote: (note: string) => void;
   onConfirm: () => Promise<void>;
   onCancel: () => void;
 }
@@ -23,16 +32,32 @@ export function DraftBillCard({
   catalogItems,
   confirming,
   onSelectAmbiguousCustomer,
+  onUpdateNewCustomer,
   onUpdateUnknownRate,
   onUpdateLineQty,
   onRemoveLine,
   onUpdatePayment,
+  onUpdateNote,
   onConfirm,
   onCancel,
 }: DraftBillCardProps) {
   const hasAmbiguity = draft.ambiguousCustomers.length > 1;
   const hasMissingRate = draft.items.some((it) => it.rateMissing);
-  const canConfirm = !hasAmbiguity && !hasMissingRate && draft.items.length > 0 && !confirming;
+  const needsNewCustomer = draftNeedsNewCustomerDetails(draft);
+  const newCustomerCheck = validateNewUdhaarCustomerInput(
+    draft.pendingNewCustomerName ?? '',
+    draft.pendingNewCustomerPhone ?? ''
+  );
+  const suggestedAliases = needsNewCustomer
+    ? suggestCustomerVoiceAliases(draft.pendingNewCustomerName ?? '').prefilled
+    : [];
+  const offersWhatsapp = shouldOfferWhatsappReceipt(draft);
+  const canConfirm =
+    !hasAmbiguity &&
+    !hasMissingRate &&
+    (!needsNewCustomer || newCustomerCheck.valid) &&
+    draft.items.length > 0 &&
+    !confirming;
   const editedSet = new Set(draft.editedFields ?? []);
   const catalogById = new Map(catalogItems.map((ci) => [ci.id, ci]));
   const totalDraftQtyByItemId = new Map<string, number>();
@@ -45,6 +70,8 @@ export function DraftBillCard({
     if (b.slug === 'walk-in') return -1;
     return a.name.localeCompare(b.name);
   });
+  const savedExistingCustomers = sortedCustomers.filter((c) => c.slug !== 'walk-in');
+  const isWalkInDraft = Boolean(draft.isWalkIn) || !draft.customerId;
 
   return (
     <section
@@ -73,10 +100,10 @@ export function DraftBillCard({
         </button>
       </div>
 
-      {/* Customer Block (with Ambiguous Disambiguation Chips when triggered) */}
+      {/* Customer Block (Ambiguous Picker, New Udhaar Prompt, or Selected/Walk-in Customer) */}
       <div
         className={`rounded-xl p-4 border ${
-          hasAmbiguity
+          hasAmbiguity || needsNewCustomer
             ? 'bg-amber-50 border-amber-400'
             : editedSet.has('customer')
               ? 'bg-stone-50 border-stone-200 animate-flash-blue'
@@ -116,26 +143,133 @@ export function DraftBillCard({
               ))}
             </div>
           </div>
+        ) : needsNewCustomer ? (
+          <div data-testid="new-udhaar-customer-prompt" className="space-y-3.5">
+            <div className="flex items-start gap-2.5">
+              <UserPlus className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <h2 className="text-base font-bold text-amber-950">
+                  New Udhaar Customer — Confirm Name &amp; Phone
+                </h2>
+                <p className="text-xs text-amber-900/90">
+                  Udhaar of <span className="font-mono font-bold">{formatINR(draft.newUdhaar)}</span>{' '}
+                  requires a saved customer. Confirm their name and 10-digit phone to add them to
+                  Khata automatically.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="draft-new-customer-name"
+                  className="text-xs font-semibold text-amber-950 block mb-1"
+                >
+                  Customer Name *
+                </label>
+                <input
+                  id="draft-new-customer-name"
+                  type="text"
+                  value={draft.pendingNewCustomerName ?? ''}
+                  onChange={(e) => onUpdateNewCustomer('name', e.target.value)}
+                  placeholder="e.g. Rohan Verma"
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-amber-400 bg-white text-base font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="draft-new-customer-phone"
+                  className="text-xs font-semibold text-amber-950 block mb-1"
+                >
+                  Phone Number (10 digits) *
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="draft-new-customer-phone"
+                    type="tel"
+                    inputMode="numeric"
+                    value={draft.pendingNewCustomerPhone ?? ''}
+                    onChange={(e) => onUpdateNewCustomer('phone', e.target.value)}
+                    placeholder="9876543210"
+                    className="w-full min-h-[44px] pl-9 pr-3 rounded-lg border border-amber-400 bg-white font-mono text-base font-semibold text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {suggestedAliases.length > 0 && (
+              <p className="text-xs text-amber-900/90">
+                Auto voice aliases:{' '}
+                <span className="font-semibold text-stone-800">{suggestedAliases.join(', ')}</span>
+              </p>
+            )}
+
+            {!newCustomerCheck.valid && newCustomerCheck.error && (
+              <p
+                data-testid="new-customer-validation-error"
+                className="text-xs font-semibold text-amber-900 flex items-center gap-1.5"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>{newCustomerCheck.error}</span>
+              </p>
+            )}
+
+            {savedExistingCustomers.length > 0 && (
+              <div className="pt-2.5 border-t border-amber-200/90 flex items-center justify-between gap-3">
+                <label
+                  htmlFor="draft-existing-customer-select"
+                  className="text-xs font-semibold text-amber-950 shrink-0"
+                >
+                  Or pick existing customer
+                </label>
+                <select
+                  id="draft-existing-customer-select"
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) onSelectAmbiguousCustomer(e.target.value);
+                  }}
+                  className="flex-1 max-w-[240px] min-h-[40px] px-3 rounded-lg border border-amber-300 bg-white text-sm font-medium text-stone-900 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 cursor-pointer"
+                >
+                  <option value="">New customer (add to Khata)</option>
+                  {savedExistingCustomers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.phone ? ` (${c.phone.slice(-4)})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         ) : (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <UserCheck className="w-5 h-5 text-emerald-600 shrink-0" />
                 <div className="min-w-0">
-                  <h2 className="text-lg font-bold text-stone-900 truncate">{draft.customerName}</h2>
-                  {draft.customerPhone && (
+                  <h2 className="text-lg font-bold text-stone-900 truncate">
+                    {isWalkInDraft ? 'Walk-in Customer' : draft.customerName}
+                  </h2>
+                  {isWalkInDraft ? (
+                    <p className="text-xs text-stone-500">
+                      Cash / UPI walk-in · No phone or WhatsApp needed
+                    </p>
+                  ) : draft.customerPhone ? (
                     <p className="text-sm text-stone-500 font-mono tabular-nums">
                       +91 {draft.customerPhone}
                     </p>
-                  )}
+                  ) : null}
                 </div>
               </div>
-              <div className="text-right shrink-0">
-                <span className="text-xs font-medium text-stone-500 block">Prev Udhaar</span>
-                <span className="text-base font-bold font-mono tabular-nums text-amber-700">
-                  {formatINR(draft.prevUdhaar)}
-                </span>
-              </div>
+              {!isWalkInDraft && (
+                <div className="text-right shrink-0">
+                  <span className="text-xs font-medium text-stone-500 block">Prev Udhaar</span>
+                  <span className="text-base font-bold font-mono tabular-nums text-amber-700">
+                    {formatINR(draft.prevUdhaar)}
+                  </span>
+                </div>
+              )}
             </div>
 
             {sortedCustomers.length > 1 && (
@@ -156,8 +290,8 @@ export function DraftBillCard({
                 >
                   {sortedCustomers.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.name}
-                      {c.phone ? ` (${c.phone.slice(-4)})` : ''}
+                      {c.slug === 'walk-in' ? 'Walk-in Customer' : c.name}
+                      {c.slug !== 'walk-in' && c.phone ? ` (${c.phone.slice(-4)})` : ''}
                     </option>
                   ))}
                 </select>
@@ -377,6 +511,33 @@ export function DraftBillCard({
           )}
         </div>
 
+        {/* Optional Private Shopkeeper Note */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label
+              htmlFor="draft-bill-note"
+              className="text-xs font-semibold text-stone-600 inline-flex items-center gap-1.5"
+            >
+              <StickyNote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span>Personal Note (optional · private, not shared on WhatsApp)</span>
+            </label>
+            {(draft.note ?? '').length > 0 && (
+              <span className="text-[11px] font-mono tabular-nums text-stone-400">
+                {(draft.note ?? '').length}/{MAX_TRANSACTION_NOTE_LENGTH}
+              </span>
+            )}
+          </div>
+          <input
+            id="draft-bill-note"
+            type="text"
+            maxLength={MAX_TRANSACTION_NOTE_LENGTH}
+            value={draft.note ?? ''}
+            onChange={(e) => onUpdateNote(e.target.value)}
+            placeholder="e.g. Sent via son, promised to pay Friday, home delivery..."
+            className="w-full min-h-[42px] px-3 rounded-xl border border-stone-200 bg-stone-50 focus:bg-white focus:border-emerald-600 focus:outline-none text-sm text-stone-900 placeholder:text-stone-400"
+          />
+        </div>
+
         {/* Raw Voice Transcript Preview */}
         <p className="text-xs text-stone-500">
           Voice transcript: <span className="italic text-stone-700">&ldquo;{draft.transcript}&rdquo;</span>
@@ -391,7 +552,13 @@ export function DraftBillCard({
             className="flex-1 min-h-[54px] px-6 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-stone-300 disabled:text-stone-500 text-white font-bold text-base inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
           >
             <CheckCircle2 className="w-5 h-5" />
-            <span>{confirming ? 'Saving bill...' : 'Confirm & Send WhatsApp'}</span>
+            <span>
+              {confirming
+                ? 'Saving bill...'
+                : offersWhatsapp
+                  ? 'Confirm & Send WhatsApp'
+                  : 'Confirm & Save Bill'}
+            </span>
           </button>
 
           <button

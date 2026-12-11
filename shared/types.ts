@@ -1,4 +1,4 @@
-export type ParserSource = 'gemini' | 'pre-router' | 'fallback' | 'seed';
+export type ParserSource = 'gemini' | 'pre-router' | 'fallback';
 export type ParserMode = 'gemini' | 'offline';
 
 export type VoiceIntent =
@@ -12,9 +12,37 @@ export type VoiceIntent =
   | 'QUERY_UDHAAR'
   | 'NOISE';
 
+export type UserRole = 'owner' | 'worker' | 'none';
+
+export interface UserProfileDoc {
+  uid: string;
+  username: string;
+  displayName: string;
+  shopId: string;
+  shopName: string;
+  role: UserRole;
+}
+
+export interface ShopDoc {
+  id: string;
+  name: string;
+  ownerUid: string;
+  inviteCode: string;
+}
+
+export interface ShopMemberDoc {
+  uid: string;
+  username: string;
+  displayName: string;
+  role: 'owner' | 'worker';
+  joinCode: string;
+  joinedAtMs?: number;
+}
+
 export interface SupplierDoc {
   id: string;
   ownerId: string;
+  shopId?: string;
   slug: string;
   name: string;
   phone: string;
@@ -23,6 +51,8 @@ export interface SupplierDoc {
 export interface ItemDoc {
   id: string;
   ownerId: string;
+  shopId?: string;
+  createdByUid?: string;
   slug: string;
   name: string;
   aliases: string[];
@@ -37,6 +67,7 @@ export interface ItemDoc {
 export interface CustomerDoc {
   id: string;
   ownerId: string;
+  shopId?: string;
   slug: string;
   name: string;
   aliases: string[];
@@ -83,6 +114,10 @@ export interface DraftBill {
   newUdhaar: number;
   changeToReturn: number;
   isUdhaar: boolean;
+  isWalkIn?: boolean;
+  pendingNewCustomerName?: string;
+  pendingNewCustomerPhone?: string;
+  note?: string;
   transcript: string;
   parserSource: ParserSource;
   editedFields?: string[];
@@ -135,6 +170,9 @@ export interface TransactionLineItem {
 export interface TransactionDoc {
   id: string;
   ownerId: string;
+  shopId?: string;
+  createdByUid?: string;
+  createdByName?: string;
   customerId: string;
   customerName: string;
   customerPhone: string;
@@ -148,6 +186,7 @@ export interface TransactionDoc {
   changeToReturn: number;
   parserSource: ParserSource;
   dateKey: string;
+  note?: string;
   status: 'confirmed';
   createdAtMs?: number;
 }
@@ -162,6 +201,7 @@ export interface UndoBillPayload {
     prevStock: number;
   }>;
   createdItemIds: string[];
+  createdCustomerId?: string | null;
 }
 
 export interface ExtractedItem {
