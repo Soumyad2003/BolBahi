@@ -58,13 +58,131 @@ function timestampToMs(val: unknown): number | undefined {
   return undefined;
 }
 
+function isBrowserOnline(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine !== false;
+}
+
+/**
+ * Races a Firestore write promise against offline status / brief network stall.
+ * With persistentLocalCache enabled, Firestore writes to IndexedDB immediately so
+ * local snapshots update right away and automatically sync on reconnect.
+ */
+async function commitOfflineSafe(
+  writePromise: Promise<void>,
+  operationType: OperationType,
+  path: string
+): Promise<{ queuedOffline: boolean }> {
+  // Always observe late rejections so background reconnect failures never become unhandled
+  let settled = false;
+  const observed = writePromise.then(
+    () => {
+      settled = true;
+      return { queuedOffline: false };
+    },
+    (err) => {
+      if (settled) {
+        console.error(`[BolBahi] Deferred Firestore sync error (${operationType} ${path}):`, err);
+        return { queuedOffline: true };
+      }
+      settled = true;
+      handleFirestoreError(err, operationType, path);
+    }
+  );
+
+  // If browser is definitely offline, wait a short tick for any immediate local error, then return queuedOffline
+  const timeoutMs = isBrowserOnline() ? 3000 : 80;
+
+  return new Promise<{ queuedOffline: boolean }>((resolve, reject) => {
+    const onOffline = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ queuedOffline: true });
+    };
+
+    const timer =
+      typeof window !== 'undefined'
+        ? window.setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve({ queuedOffline: true });
+          }, timeoutMs)
+        : null;
+
+    const cleanup = () => {
+      if (timer !== null && typeof window !== 'undefined') {
+        window.clearTimeout(timer);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('offline', onOffline);
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('offline', onOffline, { once: true });
+    }
+
+    observed.then(
+      (res) => {
+        cleanup();
+        resolve(res);
+      },
+      (err) => {
+        cleanup();
+        reject(err);
+      }
+    );
+  });
+}
+
+function cacheUserProfileLocal(profile: UserProfileDoc): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(`bolbahi_profile_${profile.uid}`, JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function readCachedUserProfileLocal(uid: string): UserProfileDoc | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`bolbahi_profile_${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserProfileDoc>;
+    if (!parsed || parsed.uid !== uid) return null;
+    return {
+      uid,
+      username: String(parsed.username ?? ''),
+      displayName: String(parsed.displayName ?? 'Shop Member'),
+      shopId: String(parsed.shopId ?? ''),
+      shopName: String(parsed.shopName ?? ''),
+      role: (parsed.role === 'owner' || parsed.role === 'worker'
+        ? parsed.role
+        : 'none') as UserProfileDoc['role'],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearCachedUserProfileLocal(uid: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(`bolbahi_profile_${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export async function getUserProfile(uid: string): Promise<UserProfileDoc | null> {
   const path = `users/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
     const data = snap.data();
-    return {
+    const profile: UserProfileDoc = {
       uid: String(data.uid ?? uid),
       username: String(data.username ?? ''),
       displayName: String(data.displayName ?? 'Shop Member'),
@@ -74,7 +192,13 @@ export async function getUserProfile(uid: string): Promise<UserProfileDoc | null
         ? data.role
         : 'none') as UserProfileDoc['role'],
     };
+    cacheUserProfileLocal(profile);
+    return profile;
   } catch (err) {
+    if (!isBrowserOnline()) {
+      const cached = readCachedUserProfileLocal(uid);
+      if (cached) return cached;
+    }
     handleFirestoreError(err, OperationType.GET, path);
   }
 }
@@ -456,7 +580,8 @@ export function subscribeToShopData(params: {
     onSnapshot(
       doc(db, 'shops', shopId, 'members', uid),
       (snap) => {
-        if (!snap.exists()) {
+        // Never revoke membership based solely on an offline cache miss
+        if (!snap.exists() && !snap.metadata.fromCache) {
           triggerRevoked();
         }
       },
@@ -614,6 +739,7 @@ export function subscribeToShopData(params: {
         where('shopId', '==', shopId),
         limit(120)
       ),
+      { includeMetadataChanges: true },
       (snap) => {
         const list: TransactionDoc[] = snap.docs
           .map((docSnap) => {
@@ -642,6 +768,7 @@ export function subscribeToShopData(params: {
               note: typeof d.note === 'string' ? d.note : '',
               status: 'confirmed' as const,
               createdAtMs: timestampToMs(d.createdAt) ?? Date.now(),
+              pendingSync: docSnap.metadata.hasPendingWrites,
             };
           })
           .sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
@@ -672,6 +799,7 @@ export async function confirmDraftBillCloud(params: {
   transaction: TransactionDoc;
   undoPayload: UndoBillPayload;
   lowStockAlerts: LowStockAlertItem[];
+  savedOffline: boolean;
 }> {
   const { shopId, actorUid, actorName, draft, catalogItems, customers, suppliers } = params;
   const nowMs = Date.now();
@@ -863,11 +991,11 @@ export async function confirmDraftBillCloud(params: {
     createdAt: serverTimestamp(),
   });
 
-  try {
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, `shops/${shopId}/transactions/${txId}`);
-  }
+  const { queuedOffline: savedOffline } = await commitOfflineSafe(
+    batch.commit(),
+    OperationType.WRITE,
+    `shops/${shopId}/transactions/${txId}`
+  );
 
   const lowStockAlerts = computeLowStockAlertsAfterSale(
     draft.items.slice(0, 30).map((row) => ({ itemId: row.itemId, qty: row.qty })),
@@ -896,6 +1024,7 @@ export async function confirmDraftBillCloud(params: {
     note: cleanNote,
     status: 'confirmed',
     createdAtMs: nowMs,
+    pendingSync: savedOffline,
   };
 
   return {
@@ -910,6 +1039,7 @@ export async function confirmDraftBillCloud(params: {
       createdCustomerId,
     },
     lowStockAlerts,
+    savedOffline,
   };
 }
 
@@ -920,14 +1050,14 @@ export async function updateTransactionNoteCloud(
 ): Promise<string> {
   const cleanNote = normalizeTransactionNote(rawNote);
   const path = `shops/${shopId}/transactions/${transactionId}`;
-  try {
-    await updateDoc(doc(db, 'shops', shopId, 'transactions', transactionId), {
+  await commitOfflineSafe(
+    updateDoc(doc(db, 'shops', shopId, 'transactions', transactionId), {
       note: cleanNote,
-    });
-    return cleanNote;
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+    }),
+    OperationType.UPDATE,
+    path
+  );
+  return cleanNote;
 }
 
 export async function undoTransactionCloud(
@@ -936,39 +1066,35 @@ export async function undoTransactionCloud(
   isOwner = false
 ): Promise<void> {
   const path = `shops/${shopId}/transactions/${payload.transactionId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'shops', shopId, 'transactions', payload.transactionId));
-    for (const restore of payload.stockRestores) {
-      batch.update(doc(db, 'shops', shopId, 'items', restore.itemId), {
-        stock: Math.max(0, roundMoney(restore.prevStock)),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    for (const createdId of payload.createdItemIds) {
-      batch.delete(doc(db, 'shops', shopId, 'items', createdId));
-    }
-    if (payload.createdCustomerId) {
-      if (isOwner) {
-        batch.delete(doc(db, 'shops', shopId, 'customers', payload.createdCustomerId));
-      } else {
-        batch.update(doc(db, 'shops', shopId, 'customers', payload.createdCustomerId), {
-          udhaarBalance: 0,
-          lastPaymentDaysAgo: 0,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } else {
-      batch.update(doc(db, 'shops', shopId, 'customers', payload.customerId), {
-        udhaarBalance: Math.max(0, roundMoney(payload.prevUdhaarBalance)),
-        lastPaymentDaysAgo: payload.prevLastPaymentDaysAgo,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, path);
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'shops', shopId, 'transactions', payload.transactionId));
+  for (const restore of payload.stockRestores) {
+    batch.update(doc(db, 'shops', shopId, 'items', restore.itemId), {
+      stock: Math.max(0, roundMoney(restore.prevStock)),
+      updatedAt: serverTimestamp(),
+    });
   }
+  for (const createdId of payload.createdItemIds) {
+    batch.delete(doc(db, 'shops', shopId, 'items', createdId));
+  }
+  if (payload.createdCustomerId) {
+    if (isOwner) {
+      batch.delete(doc(db, 'shops', shopId, 'customers', payload.createdCustomerId));
+    } else {
+      batch.update(doc(db, 'shops', shopId, 'customers', payload.createdCustomerId), {
+        udhaarBalance: 0,
+        lastPaymentDaysAgo: 0,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } else {
+    batch.update(doc(db, 'shops', shopId, 'customers', payload.customerId), {
+      udhaarBalance: Math.max(0, roundMoney(payload.prevUdhaarBalance)),
+      lastPaymentDaysAgo: payload.prevLastPaymentDaysAgo,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  await commitOfflineSafe(batch.commit(), OperationType.DELETE, path);
 }
 
 export async function settleCustomerUdhaarCloud(
@@ -977,17 +1103,13 @@ export async function settleCustomerUdhaarCloud(
   amountReceived: number
 ): Promise<void> {
   const path = `shops/${shopId}/customers/${customer.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'shops', shopId, 'customers', customer.id), {
-      udhaarBalance: Math.max(0, roundMoney(customer.udhaarBalance - amountReceived)),
-      lastPaymentDaysAgo: 0,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'shops', shopId, 'customers', customer.id), {
+    udhaarBalance: Math.max(0, roundMoney(customer.udhaarBalance - amountReceived)),
+    lastPaymentDaysAgo: 0,
+    updatedAt: serverTimestamp(),
+  });
+  await commitOfflineSafe(batch.commit(), OperationType.UPDATE, path);
 }
 
 export async function addCustomerCloud(
@@ -1021,23 +1143,19 @@ export async function addCustomerCloud(
   ).slice(0, 15);
 
   const path = `shops/${shopId}/customers/${docId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'shops', shopId, 'customers', docId), {
-      shopId,
-      slug: uniqueSlug,
-      name: cleanName,
-      aliases: normalizedAliases,
-      phone: safePhone,
-      udhaarBalance: 0,
-      lastPaymentDaysAgo: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'shops', shopId, 'customers', docId), {
+    shopId,
+    slug: uniqueSlug,
+    name: cleanName,
+    aliases: normalizedAliases,
+    phone: safePhone,
+    udhaarBalance: 0,
+    lastPaymentDaysAgo: 0,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await commitOfflineSafe(batch.commit(), OperationType.CREATE, path);
 }
 
 export async function addItemCloud(
@@ -1079,27 +1197,23 @@ export async function addItemCloud(
   ).slice(0, 15);
 
   const path = `shops/${shopId}/items/${docId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'shops', shopId, 'items', docId), {
-      shopId,
-      slug: uniqueSlug,
-      name: cleanName,
-      aliases: normalizedAliases,
-      unit: cleanUnit,
-      price: Math.max(0, Math.min(100000, roundMoney(params.price))),
-      gstPercent: Math.max(0, Math.min(28, roundMoney(params.gstPercent))),
-      stock: Math.max(0, Math.min(100000, roundMoney(params.stock))),
-      reorderThreshold: Math.max(0, Math.min(10000, roundMoney(params.reorderThreshold))),
-      supplierId: params.supplierId.trim(),
-      createdByUid: actorUid,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'shops', shopId, 'items', docId), {
+    shopId,
+    slug: uniqueSlug,
+    name: cleanName,
+    aliases: normalizedAliases,
+    unit: cleanUnit,
+    price: Math.max(0, Math.min(100000, roundMoney(params.price))),
+    gstPercent: Math.max(0, Math.min(28, roundMoney(params.gstPercent))),
+    stock: Math.max(0, Math.min(100000, roundMoney(params.stock))),
+    reorderThreshold: Math.max(0, Math.min(10000, roundMoney(params.reorderThreshold))),
+    supplierId: params.supplierId.trim(),
+    createdByUid: actorUid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await commitOfflineSafe(batch.commit(), OperationType.CREATE, path);
 }
 
 export async function addSupplierCloud(
@@ -1123,20 +1237,16 @@ export async function addSupplierCloud(
   const docId = makeDocId(shopId, uniqueSlug);
 
   const path = `shops/${shopId}/suppliers/${docId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'shops', shopId, 'suppliers', docId), {
-      shopId,
-      slug: uniqueSlug,
-      name: cleanName,
-      phone: digitsOnly,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, path);
-  }
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'shops', shopId, 'suppliers', docId), {
+    shopId,
+    slug: uniqueSlug,
+    name: cleanName,
+    phone: digitsOnly,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await commitOfflineSafe(batch.commit(), OperationType.CREATE, path);
 }
 
 export async function restockItemCloud(
@@ -1146,16 +1256,12 @@ export async function restockItemCloud(
 ): Promise<void> {
   if (addedQty <= 0) return;
   const path = `shops/${shopId}/items/${item.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'shops', shopId, 'items', item.id), {
-      stock: Math.min(100000, roundMoney(item.stock + addedQty)),
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'shops', shopId, 'items', item.id), {
+    stock: Math.min(100000, roundMoney(item.stock + addedQty)),
+    updatedAt: serverTimestamp(),
+  });
+  await commitOfflineSafe(batch.commit(), OperationType.UPDATE, path);
 }
 
 export async function restockItemsBatchCloud(
@@ -1164,17 +1270,13 @@ export async function restockItemsBatchCloud(
 ): Promise<void> {
   if (entries.length === 0) return;
   const path = `shops/${shopId}/items`;
-  try {
-    const batch = writeBatch(db);
-    for (const { item, addedQty } of entries) {
-      if (addedQty <= 0) continue;
-      batch.update(doc(db, 'shops', shopId, 'items', item.id), {
-        stock: Math.min(100000, roundMoney(item.stock + addedQty)),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+  const batch = writeBatch(db);
+  for (const { item, addedQty } of entries) {
+    if (addedQty <= 0) continue;
+    batch.update(doc(db, 'shops', shopId, 'items', item.id), {
+      stock: Math.min(100000, roundMoney(item.stock + addedQty)),
+      updatedAt: serverTimestamp(),
+    });
   }
+  await commitOfflineSafe(batch.commit(), OperationType.UPDATE, path);
 }

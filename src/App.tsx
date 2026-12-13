@@ -34,6 +34,7 @@ import {
   addCustomerCloud,
   addItemCloud,
   addSupplierCloud,
+  clearCachedUserProfileLocal,
   clearUserShopReference,
   confirmDraftBillCloud,
   getUserProfile,
@@ -47,6 +48,10 @@ import {
   undoTransactionCloud,
   updateTransactionNoteCloud,
 } from './firebase/shopService';
+import {
+  parseVoiceLocallyInBrowser,
+  recalculateDraftLocallyInBrowser,
+} from './utils/offlineVoiceEngine';
 import { speakHinglish, stopSpeaking } from './utils/voiceAndWhatsapp';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen } from './components/AuthScreen';
@@ -95,6 +100,21 @@ function BolBahiApp() {
     }
   });
   const [muted, setMuted] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
 
   const handleParserModeChange = useCallback(
     (mode: ParserMode) => {
@@ -302,39 +322,45 @@ function BolBahiApp() {
     [items]
   );
 
+  const pendingSyncCount = useMemo(
+    () => transactions.filter((t) => Boolean(t.pendingSync)).length,
+    [transactions]
+  );
+
+  // Keep lastSavedTx.pendingSync live-synced with Firestore snapshot metadata
+  const syncedLastSavedTx = useMemo(() => {
+    if (!lastSavedTx) return null;
+    const liveMatch = transactions.find((t) => t.id === lastSavedTx.id);
+    if (!liveMatch) return lastSavedTx;
+    return {
+      ...lastSavedTx,
+      pendingSync: Boolean(liveMatch.pendingSync),
+      note: liveMatch.note ?? lastSavedTx.note,
+    };
+  }, [lastSavedTx, transactions]);
+
   const speak = useCallback(
     (msg: string) => {
       setLastSpokenReply(msg);
-      const useGeminiTts = parserMode === 'gemini' && hasGeminiKey !== false;
+      const useGeminiTts = isOnline && parserMode === 'gemini' && hasGeminiKey !== false;
       speakHinglish(msg, muted, 'en-IN', useGeminiTts);
     },
-    [muted, parserMode, hasGeminiKey]
+    [isOnline, muted, parserMode, hasGeminiKey]
   );
 
   const handleReplaySpoken = useCallback(() => {
     if (!lastSpokenReply) return;
-    const useGeminiTts = parserMode === 'gemini' && hasGeminiKey !== false;
+    const useGeminiTts = isOnline && parserMode === 'gemini' && hasGeminiKey !== false;
     speakHinglish(lastSpokenReply, false, 'en-IN', useGeminiTts);
-  }, [lastSpokenReply, parserMode, hasGeminiKey]);
+  }, [isOnline, lastSpokenReply, parserMode, hasGeminiKey]);
 
   const recalculateOnServer = useCallback(
     async (nextDraft: DraftBill, announce = false) => {
-      setDraft(nextDraft);
-      try {
-        const res = await fetch('/api/bill/calculate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ draft: nextDraft }),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as { draft: DraftBill; spokenReply: string };
-          setDraft(data.draft);
-          if (announce && data.spokenReply) {
-            speak(data.spokenReply);
-          }
-        }
-      } catch {
-        // Keep current draft state if network momentarily drops
+      // Pure deterministic MRP-inclusive GST math runs identically in-browser with zero network dependency
+      const localResult = recalculateDraftLocallyInBrowser(nextDraft);
+      setDraft(localResult.draft);
+      if (announce && localResult.spokenReply) {
+        speak(localResult.spokenReply);
       }
     },
     [speak]
@@ -384,7 +410,15 @@ function BolBahiApp() {
         setUndoPayload(cloudRes.undoPayload);
         setUndoSecondsLeft(5);
         setLowStockAlerts(cloudRes.lowStockAlerts);
-        if (cloudRes.lowStockAlerts.length > 0) {
+        if (cloudRes.savedOffline) {
+          if (cloudRes.lowStockAlerts.length > 0) {
+            speak(
+              `Bill offline save ho gaya. Internet aane par sync ho jayega. ${buildPostConfirmLowStockSpeech(cloudRes.lowStockAlerts)}`
+            );
+          } else {
+            speak('Bill offline save ho gaya. Internet aane par sync ho jayega.');
+          }
+        } else if (cloudRes.lowStockAlerts.length > 0) {
           speak(`Bill save ho gaya. ${buildPostConfirmLowStockSpeech(cloudRes.lowStockAlerts)}`);
         } else if (shouldOfferWhatsappReceipt(cloudRes.transaction)) {
           speak('Bill save ho gaya. WhatsApp receipt ready hai.');
@@ -406,29 +440,46 @@ function BolBahiApp() {
       setProcessingVoice(true);
       setWarningBanner(null);
 
-      try {
-        const response = await fetch('/api/voice/parse', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            utterance,
-            activeDraft: draft,
-            activeRestockDraft: restockDraft,
-            lowStockAlertItems: lowStockAlerts,
-            items,
-            customers,
-            suppliers,
-            todayStats,
-            parserMode,
-          }),
-        });
+      const parsePayload = {
+        utterance,
+        activeDraft: draft,
+        activeRestockDraft: restockDraft,
+        lowStockAlertItems: lowStockAlerts,
+        items,
+        customers,
+        suppliers,
+        todayStats,
+        parserMode,
+      };
 
-        if (!response.ok) {
-          throw new Error('Could not process voice command.');
+      try {
+        let result: VoiceParseResponse;
+
+        if (!isOnline || parserMode === 'offline') {
+          result = parseVoiceLocallyInBrowser(
+            parsePayload,
+            !isOnline && parserMode === 'gemini' ? 'Offline Fallback' : 'Offline Local'
+          );
+        } else {
+          try {
+            const response = await fetch('/api/voice/parse', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(parsePayload),
+            });
+            if (!response.ok) {
+              throw new Error('Could not process voice command.');
+            }
+            result = (await response.json()) as VoiceParseResponse;
+          } catch {
+            // Instant browser-side offline fallback when network/API is unreachable
+            result = parseVoiceLocallyInBrowser(parsePayload, 'Offline Fallback');
+          }
         }
 
-        const result = (await response.json()) as VoiceParseResponse;
-        if (parserMode === 'offline') {
+        if (!isOnline) {
+          setParserLabel(parserMode === 'offline' ? 'Offline Local' : 'Offline Fallback');
+        } else if (parserMode === 'offline') {
           setParserLabel('Offline Local');
         } else if (result.parserSource === 'fallback' || hasGeminiKey === false) {
           setParserLabel('Offline Fallback');
@@ -482,6 +533,7 @@ function BolBahiApp() {
       }
     },
     [
+      isOnline,
       draft,
       restockDraft,
       lowStockAlerts,
@@ -685,6 +737,9 @@ function BolBahiApp() {
 
   const handleSignOut = async () => {
     stopSpeaking();
+    if (firebaseUser) {
+      clearCachedUserProfileLocal(firebaseUser.uid);
+    }
     setTeamModalOpen(false);
     setDraft(null);
     setRestockDraft(null);
@@ -748,6 +803,8 @@ function BolBahiApp() {
         lowStockCount={lowStockCount}
         shopName={activeShopName}
         memberCount={members.length}
+        isOnline={isOnline}
+        pendingSyncCount={pendingSyncCount}
         onOpenTeamModal={() => setTeamModalOpen(true)}
         onSignOut={() => void handleSignOut()}
       />
@@ -801,7 +858,7 @@ function BolBahiApp() {
               setRestockDraft(null);
               speak('Restock order draft cancel kar diya.');
             }}
-            lastSavedTx={lastSavedTx}
+            lastSavedTx={syncedLastSavedTx}
             undoSecondsLeft={undoSecondsLeft}
             onUndoLastBill={handleUndoLastBill}
             recentTransactions={transactions}

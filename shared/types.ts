@@ -189,6 +189,8 @@ export interface TransactionDoc {
   note?: string;
   status: 'confirmed';
   createdAtMs?: number;
+  /** True while the transaction is saved locally in IndexedDB and waiting to sync to Firestore */
+  pendingSync?: boolean;
 }
 
 export interface UndoBillPayload {

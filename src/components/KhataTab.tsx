@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  CloudOff,
   Copy,
   ExternalLink,
   IndianRupee,
@@ -742,16 +743,24 @@ export function KhataTab({
                               key={tx.id}
                               className="p-3 rounded-xl bg-stone-50 border border-stone-200 space-y-1"
                             >
-                              <div className="flex items-center justify-between text-xs text-stone-500 font-mono tabular-nums">
-                                <span>
-                                  {tx.dateKey}{' '}
-                                  {tx.createdAtMs
-                                    ? new Date(tx.createdAtMs).toLocaleTimeString('en-IN', {
-                                        hour: 'numeric',
-                                        minute: '2-digit',
-                                      })
-                                    : ''}
-                                </span>
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-500 font-mono tabular-nums">
+                                <div className="flex items-center gap-1.5">
+                                  <span>
+                                    {tx.dateKey}{' '}
+                                    {tx.createdAtMs
+                                      ? new Date(tx.createdAtMs).toLocaleTimeString('en-IN', {
+                                          hour: 'numeric',
+                                          minute: '2-digit',
+                                        })
+                                      : ''}
+                                  </span>
+                                  {tx.pendingSync && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10px] font-sans font-bold text-amber-900">
+                                      <CloudOff className="w-2.5 h-2.5" />
+                                      <span>Pending Sync</span>
+                                    </span>
+                                  )}
+                                </div>
                                 <span className="font-bold text-stone-900">
                                   {formatINR(tx.total)}
                                 </span>

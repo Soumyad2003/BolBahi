@@ -1,4 +1,4 @@
-import { CheckCircle2, ExternalLink, Receipt, RotateCcw, StickyNote } from 'lucide-react';
+import { CheckCircle2, CloudOff, ExternalLink, Receipt, RotateCcw, StickyNote } from 'lucide-react';
 import type {
   CustomerDoc,
   DraftBill,
@@ -130,16 +130,45 @@ export function CounterTab({
         {lastSavedTx && (
           <section
             aria-label="Bill saved confirmation"
-            className="bg-emerald-50 border border-emerald-300 rounded-2xl p-5 space-y-3"
+            data-testid="bill-saved-toast"
+            className={`rounded-2xl p-5 space-y-3 border ${
+              lastSavedTx.pendingSync
+                ? 'bg-amber-50 border-amber-300'
+                : 'bg-emerald-50 border-emerald-300'
+            }`}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+                {lastSavedTx.pendingSync ? (
+                  <CloudOff className="w-6 h-6 text-amber-700 shrink-0 mt-0.5" />
+                ) : (
+                  <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0 mt-0.5" />
+                )}
                 <div>
-                  <h2 className="text-base font-bold text-emerald-950">
-                    Bill Saved · {lastSavedTx.customerName}
-                  </h2>
-                  <p className="text-sm text-emerald-900 font-mono tabular-nums mt-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2
+                      className={`text-base font-bold ${
+                        lastSavedTx.pendingSync ? 'text-amber-950' : 'text-emerald-950'
+                      }`}
+                    >
+                      {lastSavedTx.pendingSync
+                        ? `Saved Offline · ${lastSavedTx.customerName}`
+                        : `Bill Saved · ${lastSavedTx.customerName}`}
+                    </h2>
+                    {lastSavedTx.pendingSync && (
+                      <span
+                        data-testid="toast-pending-sync-badge"
+                        className="px-2 py-0.5 rounded-md bg-amber-200/80 text-amber-950 text-xs font-bold"
+                      >
+                        Pending Sync
+                      </span>
+                    )}
+                  </div>
+                  <p
+                    className={`text-sm font-mono tabular-nums mt-0.5 ${
+                      lastSavedTx.pendingSync ? 'text-amber-900' : 'text-emerald-900'
+                    }`}
+                  >
                     Total {formatINR(lastSavedTx.total)} · Cash {formatINR(lastSavedTx.cashPaid)} ·
                     UPI {formatINR(lastSavedTx.upiPaid)}
                     {lastSavedTx.newUdhaar > 0
@@ -149,6 +178,12 @@ export function CounterTab({
                       ? ` · Change ${formatINR(lastSavedTx.changeToReturn)}`
                       : ''}
                   </p>
+                  {lastSavedTx.pendingSync && (
+                    <p className="text-xs text-amber-900/90 mt-1">
+                      Saved safely on this device — will automatically sync to your shop once
+                      internet returns.
+                    </p>
+                  )}
                   {lastSavedTx.note && (
                     <p className="text-xs text-emerald-950/90 mt-1.5 inline-flex items-center gap-1.5 bg-white/70 border border-emerald-200 rounded-lg px-2.5 py-1">
                       <StickyNote className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -259,9 +294,20 @@ export function CounterTab({
               <li key={tx.id} className="py-4 first:pt-1 last:pb-1 space-y-2">
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
-                    <h3 className="text-base font-bold text-stone-900 truncate">
-                      {tx.customerName}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <h3 className="text-base font-bold text-stone-900 truncate">
+                        {tx.customerName}
+                      </h3>
+                      {tx.pendingSync && (
+                        <span
+                          data-testid={`tx-pending-sync-${tx.id}`}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900 shrink-0"
+                        >
+                          <CloudOff className="w-3 h-3" />
+                          <span>Pending Sync</span>
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-stone-500 mt-0.5">
                       {formatTime(tx.createdAtMs)} · {tx.items.length}{' '}
                       {tx.items.length === 1 ? 'item' : 'items'} · {tx.dateKey}

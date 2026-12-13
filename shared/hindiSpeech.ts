@@ -36,6 +36,8 @@ const PHRASE_MAP: Array<[RegExp, string]> = [
   [/\bWhatsApp order\b/gi, 'व्हाट्सऐप ऑर्डर'],
   [/\bWhatsApp\b/gi, 'व्हाट्सऐप'],
   [/\bConfirm karein\??/gi, 'कन्फर्म करें?'],
+  [/\bBill offline save ho gaya\b/gi, 'बिल ऑफलाइन सेव हो गया'],
+  [/\bInternet aane par sync ho jayega\b/gi, 'इंटरनेट आने पर सिंक हो जाएगा'],
   [/\bBill save ho gaya\b/gi, 'बिल सेव हो गया'],
   [/\bBill update ho gaya\b/gi, 'बिल अपडेट हो गया'],
   [/\bNaya total\b/gi, 'नया कुल'],

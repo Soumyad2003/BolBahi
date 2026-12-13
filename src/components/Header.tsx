@@ -1,4 +1,4 @@
-import { LogOut, Store, Users, Volume2, VolumeX } from 'lucide-react';
+import { CloudOff, LogOut, RefreshCw, Store, Users, Volume2, VolumeX } from 'lucide-react';
 
 export type ActiveTab = 'counter' | 'khata' | 'galla';
 export type ParserBadgeLabel =
@@ -16,6 +16,8 @@ interface HeaderProps {
   lowStockCount: number;
   shopName: string;
   memberCount: number;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
   onOpenTeamModal: () => void;
   onSignOut: () => void;
 }
@@ -29,6 +31,8 @@ export function Header({
   lowStockCount,
   shopName,
   memberCount,
+  isOnline = true,
+  pendingSyncCount = 0,
   onOpenTeamModal,
   onSignOut,
 }: HeaderProps) {
@@ -165,6 +169,39 @@ export function Header({
           {parserLabel}
         </span>
       </div>
+
+      {/* Offline / Pending Sync Banner (visible only when offline or syncing queued bills) */}
+      {(!isOnline || pendingSyncCount > 0) && (
+        <div
+          role="status"
+          data-testid="offline-sync-banner"
+          className={`border-t px-3 sm:px-6 py-1.5 text-xs font-semibold flex items-center justify-center gap-2 ${
+            !isOnline
+              ? 'bg-amber-50 border-amber-200 text-amber-950'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          {!isOnline ? (
+            <>
+              <CloudOff className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                Offline Mode — Bills save locally on this device and auto-sync when internet returns
+                {pendingSyncCount > 0
+                  ? ` · ${pendingSyncCount} ${pendingSyncCount === 1 ? 'bill' : 'bills'} pending sync`
+                  : ''}
+              </span>
+            </>
+          ) : (
+            <>
+              <RefreshCw className="w-3.5 h-3.5 text-emerald-700 animate-spin shrink-0" />
+              <span>
+                Back online — syncing {pendingSyncCount}{' '}
+                {pendingSyncCount === 1 ? 'pending bill' : 'pending bills'} to cloud...
+              </span>
+            </>
+          )}
+        </div>
+      )}
     </header>
   );
 }
