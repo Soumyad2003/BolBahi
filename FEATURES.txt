@@ -5,12 +5,14 @@ PRODUCTION FEATURE SPECIFICATION & DOCUMENTATION
 
 Overview
 --------
-BolBahi is a production voice-first Hinglish billing, credit ledger (Khata),
-daily cashbox summary (Galla), and smart inventory restock web application built
-for Indian kirana shopkeepers and their counter teams. All shop inventory,
-customers, wholesale suppliers, bills, and worker memberships sync live in Cloud
-Firestore with Firebase Authentication and shop-scoped role-based access control
-(RBAC), alongside optional Gemini Flash-Lite AI parsing and Gemini TTS read-back.
+BolBahi is a production, offline-first, voice-first Hinglish billing, credit
+ledger (Khata), daily cashbox summary (Galla), and smart inventory restock web
+application built for Indian kirana shopkeepers and their counter teams. All
+shop inventory, customers, wholesale suppliers, bills, personal notes, and
+worker memberships sync live in Cloud Firestore (with persistent IndexedDB
+offline storage) alongside Firebase Authentication, shop-scoped role-based
+access control (RBAC), optional Gemini Flash-Lite AI parsing, and Gemini TTS
+read-back.
 
 
 ================================================================================
@@ -23,15 +25,18 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 - Create Shop: Shop owners create a new shared shop by providing Shop Name,
   Owner Display Name, Username, and Password (or after signing in with Google).
   - Generates a unique 6-character shop invite code (`BOL-XXXXXX`).
-  - Initializes the shop cleanly with only the built-in `Walk-in Cash Customer`
-    so counter cash billing works immediately with zero fake inventory or
-    placeholder credit balances.
+  - Initializes the shop cleanly with zero fake inventory, zero placeholder
+    customers, and zero dummy balances — Walk-in cash/UPI billing works
+    immediately without creating unnecessary customer records.
 - Join Shop: Counter workers join an existing shop by entering the owner's
   `BOL-XXXXXX` Shop Invite Code along with their Display Name, Username, and
   Password (or Google account).
 - Strict Validation & Error Mapping: Client and Firestore rules validate
   usernames (`3-30` chars, lowercase alphanumeric + `._-`), passwords (min 6
   chars), and invite codes (`BOL-XXXXXX`), with clear inline feedback.
+- Offline Profile Cache: Signed-in user profiles are cached locally in
+  `localStorage` (cleared automatically on Sign Out) so the shop opens smoothly
+  even if internet drops on reload.
 
 1.2 Shop Team & Invite Management (ShopTeamModal)
 - Accessible from the header `Team (N)` button for all signed-in shop members.
@@ -46,17 +51,24 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 1.3 Real-Time Cloud Sync & Security Rules (`firestore.rules`)
 - Live `onSnapshot` subscriptions keep Shop metadata, Team Members, Suppliers,
   Items, Customers, and Transactions synchronized in real time across every
-  device logged into the same shop.
+  device logged into the same shop, using metadata change tracking to detect
+  local pending writes vs. cloud-confirmed saves.
 - Default-deny Firestore security rules enforce:
   - Non-listable private `/users/{userId}` profiles and `/shopJoinCodes/{code}`
     invite documents.
   - Invite-code-gated worker join preventing self-escalation to `owner`.
-  - Strict field whitelisting (`hasAll` / `hasOnly`), bounded arrays, server
-    timestamp integrity (`request.time`), and terminal transaction immutability
-    (`allow update: if false` on transactions; atomic undo deletes within the
-    5-second window).
+  - Strict field whitelisting (`hasAll` / `hasOnly`), bounded arrays, and server
+    timestamp integrity (`request.time`).
+  - Financial Transaction Immutability + Private Note Updates: Financial fields
+    (items, totals, payments, customer, creator) on saved transactions are
+    strictly immutable; `firestore.rules` permits shop members to update ONLY
+    the private `note` field (string, max 200 chars), plus atomic undo deletes
+    within the 5-second undo window.
   - Optional unassigned supplier link (`supplierId: ""`) or verified shop-scoped
     supplier existence on items.
+  - Offline-safe membership listener: only treats membership as revoked on
+    authoritative server snapshots (`!snap.metadata.fromCache`), preventing
+    false sign-outs while offline.
 
 
 ================================================================================
@@ -106,14 +118,14 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 
 
 ================================================================================
-3. HYBRID 3-TIER PARSING ENGINE (0-TOKEN PRE-ROUTER + GEMINI + OFFLINE FALLBACK)
+3. HYBRID 3-TIER PARSING ENGINE (0-TOKEN PRE-ROUTER + GEMINI + OFFLINE ENGINE)
 ================================================================================
 
 3.1 Tier 1: Zero-Token Local Pre-Router (Trie + Levenshtein)
-- Runs deterministically in Node.js before any LLM call (0 API tokens, instant
-  response) using a word-level Trie (exact + sub-phrase matching) plus a
-  Levenshtein fuzzy matcher for ASR/dictation typos (e.g., "ha behj do",
-  "aaj ka gala batao").
+- Runs deterministically before any LLM call (0 API tokens, instant response)
+  both on the server and directly in the browser (`offlineVoiceEngine.ts`) using
+  a word-level Trie (exact + sub-phrase matching) plus a Levenshtein fuzzy
+  matcher for ASR/dictation typos (e.g., "ha behj do", "aaj ka gala batao").
 - Handles 6 command intents locally with strict disqualifier guards so real
   sales or item edits are never misclassified:
   1) CONFIRM_BILL: "Haan, bhej do", "Save kar do", "Confirm", "Theek hai",
@@ -142,14 +154,18 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
   `gemini-3.1-flash-lite` -> `gemini-4-hydrogen`.
 - Never lets the LLM perform financial arithmetic — the LLM only extracts
   structured entities (intent, customerQuery, items, cashPaid, upiPaid,
-  isUdhaar, restockAction), while Node.js performs all billing math.
+  isUdhaar, restockAction), while deterministic code performs all billing math.
 - Deterministic guardrail promotes pure item edits/removals to `ORDER_RESTOCK`
   whenever a Restock Draft is open without an active customer bill.
 
-3.3 Tier 3: Automatic Offline Local Hinglish Fallback Parser
-- Runs automatically whenever the user selects "Offline" mode, when
-  `GEMINI_API_KEY` is not set, or if a Gemini request times out or fails.
-- Header status badge dynamically reflects active engine:
+3.3 Tier 3: Browser-Local Offline Hinglish Parser & Automatic Fallback
+- Runs directly inside the browser (`src/utils/offlineVoiceEngine.ts`) with zero
+  network calls whenever:
+  - The device is offline (`navigator.onLine === false`),
+  - The user selects "Offline" mode,
+  - `GEMINI_API_KEY` is not configured, or
+  - The `/api/voice/parse` network request fails or times out.
+- Header status badge dynamically reflects the active engine:
   - "Gemini Flash-Lite" (green)
   - "0-Token Local" (green)
   - "Offline Local" (blue)
@@ -167,11 +183,14 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 - Every dictated sale lands in an "UNCONFIRMED DRAFT BILL · NOT SAVED YET"
   amber-bordered card first. Inventory and customer Khata are never modified
   until a shop member explicitly confirms (by saying "Haan, bhej do" or
-  clicking "Confirm & Send WhatsApp").
+  clicking the primary Confirm button).
 - Contextual placeholder hints dynamically guide the shopkeeper on what to say
   next based on whether a Draft Bill, Low-Stock Alert, or Restock Draft is open.
 
-4.2 Deterministic Indian Kirana Billing Math (Server-Side)
+4.2 Deterministic Indian Kirana Billing Math (MRP-Inclusive GST)
+- Runs deterministically both server-side and directly in the browser
+  (`recalculateDraftLocallyInBrowser`) for instant, 100% offline-capable
+  recalculations when editing quantities, rates, payments, or customers.
 - MRP-Inclusive GST Back-Calculation: Follows Indian retail kirana pricing
   rules where GST is included inside the MRP and NEVER added on top of the
   bill total:
@@ -191,14 +210,31 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 - Duplicate Item Merging: Speaking the same catalog item twice in one utterance
   cleanly merges quantities into a single line item.
 
-4.3 Customer Disambiguation & Manual Switching
+4.3 Smart Walk-In vs. Udhaar Customer Flow & Disambiguation
+- Default "Walk-in Customer" for Unsaved Visitors: When a visitor's name is
+  unknown (or a new visitor is not asking for credit), the bill cleanly defaults
+  to `Walk-in Customer` (`customerId: null`) with NO phone number required and
+  NO WhatsApp prompt/share button cluttering the flow.
+- Keep Customer Directory Clean: Only customers who take Udhaar or are
+  explicitly added as regular customers are saved to the shop's Customer
+  Directory — one-off paid walk-in sales never pollute the Khata/directory.
+- Mandatory Udhaar Onboarding Gate: If an unknown/walk-in customer asks for
+  Udhaar (`newUdhaar > 0` and no saved `customerId`), BolBahi blocks bill
+  confirmation, speaks a Hinglish prompt ("Udhaar ke liye naye customer ka naam
+  aur 10-digit phone number daalein"), and displays an inline prompt requiring:
+  1) Confirmed Customer Name (pre-filled if spoken, never allowed to remain
+     "Walk-in Customer"), and
+  2) Valid 10-digit mobile number (auto-normalized to `+91XXXXXXXXXX`).
+  On confirmation, BolBahi atomically creates the new customer (with
+  auto-suggested voice aliases) AND records the bill + Udhaar in one Firestore
+  batch.
 - Ambiguous Customer Safety: If a spoken alias matches multiple customers
   (e.g., "Sharma ji"), BolBahi blocks confirmation, speaks a disambiguation
   question, and renders large selectable customer cards showing name, masked
   last-4 phone digits, and previous Udhaar balance.
-- Change Customer Dropdown: Even when matched, staff can switch the draft bill
-  to any saved customer or Walk-in Cash Customer via an inline dropdown,
-  triggering instant server recalculation.
+- Change Customer Dropdown: Staff can switch any draft bill to any saved
+  customer or back to Walk-in Customer via an inline dropdown, triggering
+  instant local recalculation.
 
 4.4 Unknown Item Handling & On-the-Fly Catalog Learning
 - If a dictated item is not yet in the shop catalog, it is added to the draft
@@ -220,35 +256,94 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
   fields briefly flash blue (`animate-flash-blue`) to confirm what changed.
 - Touch Controls: Direct `-` / `+` quantity steppers (minimum 0.5), line-item
   trash/remove button, and direct numeric inputs for Cash Paid and UPI Paid
-  that recalculate totals via `/api/bill/calculate`.
+  that recalculate totals instantaneously in the browser.
 
-4.6 Projected Low-Stock Preview on Draft Lines
+4.6 Private Personal Transaction Notes
+- Draft Note Input: Every draft bill includes an optional "Personal Note
+  (private — not on WhatsApp)" field (up to 200 characters) for quick counter
+  reminders (e.g., "Sent via son", "Promised Friday", "Home delivery").
+- Post-Save Note Editing (`TransactionNoteEditor`): Any saved transaction in
+  both the Counter Recent Bills feed and Customer Khata Voice Transcript
+  History supports adding, editing, or clearing its private note inline at any
+  time (`+ Add note` / `Edit`).
+- Strictly Private: Personal notes are stored in Firestore (`note` field,
+  max 200 chars, allowed via targeted note-only update rule in
+  `firestore.rules`) and are NEVER included in WhatsApp receipts or payment
+  reminders sent to customers.
+
+4.7 Projected Low-Stock Preview on Draft Lines
 - Before confirming a bill, each line item checks projected remaining stock
   (`currentStock - draftQty`). If confirming the bill will leave an item at or
   below its reorder threshold, a non-blocking amber warning appears right under
   that item line.
 
-4.7 Atomic Cloud Confirmation, 5-Second Undo & Recent Bills Feed
+4.8 Atomic Cloud Confirmation, 5-Second Undo & Recent Bills Feed
 - Atomic Firestore Write Batch: Confirming a bill deducts stock for catalog
-  items, creates any new "Save to Catalog" items, updates the customer's Udhaar
-  balance and `lastPaymentDaysAgo`, and writes the immutable transaction record
-  with `createdByUid` and `createdByName`.
-- 5-Second Undo Toast: Immediately after saving, a green "Bill Saved" banner
-  displays a live countdown button (`Undo (5s)` -> `4s` -> ... -> `1s`).
-  Clicking Undo executes an atomic rollback batch deleting the transaction,
-  restoring previous stock counts, reverting customer Udhaar, and removing any
-  newly auto-created catalog items.
+  items, creates any new "Save to Catalog" items, creates a new customer record
+  if an unknown customer took Udhaar, updates the customer's Udhaar balance and
+  `lastPaymentDaysAgo`, and writes the transaction record with `createdByUid`,
+  `createdByName`, and optional private `note`.
+- 5-Second Undo Toast: Immediately after saving, a "Bill Saved" (or amber
+  "Saved Offline" when offline) toast displays a live countdown button
+  (`Undo (5s)` -> `4s` -> ... -> `1s`). Clicking Undo executes an atomic
+  rollback batch deleting the transaction, restoring previous stock counts,
+  reverting customer Udhaar, and removing any newly auto-created catalog items
+  or new udhaar customer.
 - Recent Bills Sidebar: Shows the 10 most recent confirmed bills with customer
   name, worker attribution, time, date, item count, total, Cash/UPI/Udhaar
-  split, original spoken transcript quote, itemized summary, and a 1-click
-  WhatsApp receipt link.
+  split, original spoken transcript quote, inline private note editor, itemized
+  summary, `Pending Sync` badge if saved offline, and a 1-click WhatsApp
+  receipt link (shown only when the customer has a phone number on file).
 
 
 ================================================================================
-5. SMART LOW-STOCK ALERTS & VOICE-CONTROLLED RESTOCK ORDERING
+5. OFFLINE-FIRST MODE & AUTOMATIC CLOUD SYNC
 ================================================================================
 
-5.1 Post-Confirm Soft Low-Stock Alert Banner
+5.1 Persistent Local Firestore Cache (IndexedDB)
+- Firestore is initialized with `persistentLocalCache` and
+  `persistentMultipleTabManager` bound to the shop's named Firestore database,
+  keeping the shop's full catalog, customers, suppliers, and recent bills
+  cached locally in IndexedDB across reloads and tabs.
+
+5.2 Seamless Offline Billing & Non-Blocking Saves
+- Zero-Network Voice Parsing & Math: When internet disconnects, BolBahi
+  automatically routes voice/text commands through `parseVoiceLocallyInBrowser`
+  and `recalculateDraftLocallyInBrowser` — bills draft, edit, calculate GST,
+  and validate udhaar with zero network errors.
+- Instant Non-Blocking Commits (`commitOfflineSafe`): All Firestore write
+  operations (confirm bill, undo bill, update private note, settle udhaar, add
+  customer/item/supplier, restock inventory) race Firestore's write commitment
+  against browser offline detection so saving a bill offline completes
+  instantly in IndexedDB without hanging on "Saving bill...".
+- Offline Voice Read-Back: Automatically skips `/api/tts` when offline and
+  speaks immediately using local browser SpeechSynthesis (including Hindi/
+  Hinglish offline confirmation: "Bill offline save ho gaya. Internet aane par
+  sync ho jayega.").
+
+5.3 Live Offline & Pending Sync Indicators
+- Header Offline / Syncing Banner (`offline-sync-banner`): Appears only when
+  offline or while local bills are waiting to sync, showing:
+  - Amber "Offline Mode — Bills save locally on this device and auto-sync when
+    internet returns · N bill(s) pending sync", or
+  - Blue "Syncing N offline bill(s) to your shop..." right as connectivity
+    returns.
+- Live Toast & Transaction Badges: Bills saved offline display an amber
+  "Saved Offline" toast with a `Pending Sync` badge and a matching `Pending
+  Sync` badge on Recent Bills and Khata history entries (powered by Firestore
+  `docSnap.metadata.hasPendingWrites`).
+- Automatic Cloud Sync on Reconnect: As soon as internet returns, Firestore
+  automatically flushes all queued transactions, stock updates, udhaar changes,
+  and notes to the cloud; the toast transitions automatically from amber
+  "Saved Offline" to green "Bill Saved", all `Pending Sync` badges clear, and
+  the header banner disappears without requiring a page refresh.
+
+
+================================================================================
+6. SMART LOW-STOCK ALERTS & VOICE-CONTROLLED RESTOCK ORDERING
+================================================================================
+
+6.1 Post-Confirm Soft Low-Stock Alert Banner
 - Whenever confirming a bill causes one or more sold items to drop to or below
   their `reorderThreshold`, BolBahi displays a dismissible amber Low Stock
   Notice banner and appends a spoken Hinglish heads-up ("Kya mangwa loon?").
@@ -257,7 +352,7 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 - Staff can tap "Draft Restock Order", dismiss ("Later"), or reply by voice
   ("Haan mangwa lo", "Haan", or "20 kilo atta mangwa lo").
 
-5.2 Editable Supplier-Grouped Restock Order Draft
+6.2 Editable Supplier-Grouped Restock Order Draft
 - Automatically groups draft restock items by linked wholesale supplier plus an
   "Unassigned Supplier" bucket with an inline supplier assignment dropdown.
 - Supports voice edits ("Atta 25 kilo kar do", "10 packet maggi bhi jod do",
@@ -269,16 +364,16 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 
 
 ================================================================================
-6. KHATA (CREDIT LEDGER) & CUSTOMER DIRECTORY
+7. KHATA (CREDIT LEDGER) & CUSTOMER DIRECTORY
 ================================================================================
 
-6.1 Top Khata Summary & Search
+7.1 Top Khata Summary & Search
 - Displays Total Khata Receivable ("Kul Udhaar"), count of customers with
   pending credit, and count of saved phone numbers.
 - Real-time search bar filtering by customer name, voice alias, or phone number,
   plus voice-filtered mode with a "Show All Customers" reset banner.
 
-6.2 Khata Ledger View (Default)
+7.2 Khata Ledger View (Default)
 - Displays credit customers sorted highest Udhaar balance first with name,
   phone, days since last payment, voice aliases, and Udhaar balance.
 - Send Polite WhatsApp Reminder: Opens a pre-filled Hinglish WhatsApp payment
@@ -286,25 +381,32 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 - Record Payment (Udhaar Settlement): Inline settlement form supporting partial
   or full payments, updating Firestore atomically and announcing confirmation.
 - Expandable Voice Transcript History: Accordion per customer showing every
-  confirmed bill with date, time, total, verbatim transcript, and payment split.
+  confirmed bill with date, time, total, verbatim transcript, payment split,
+  inline private note editor, and `Pending Sync` badge for offline saves.
 
-6.3 All Customers Directory & Add Customer Form
+7.3 All Customers Directory & Add Customer with Auto-Suggested Voice Aliases
 - Segmented toggle between "Khata Ledger" and "All Customers (N)" with
   zero-horizontal-scroll mobile cards, desktop table, 1-tap Copy phone, direct
-  `tel:+91...` Call button, and inline Add Customer form (Name, optional phone,
-  comma-separated voice aliases).
+  `tel:+91...` Call button, and inline Add Customer form.
+- Auto-Suggested Voice Aliases (`suggestCustomerVoiceAliases`): As the
+  shopkeeper types a new customer's name (e.g., "Sunita Verma" or "Rajesh
+  Sharma"), BolBahi automatically pre-fills practical Hinglish voice aliases
+  (such as full name, first name, surname + `ji`, first name + `ji`, and
+  culturally appropriate honorifics like `bhai` / `didi`). Shopkeepers can
+  freely edit the suggestions or click "Reset to suggested aliases" at any
+  time.
 
 
 ================================================================================
-7. GALLA (DAILY SUMMARY), INVENTORY & WHOLESALE SUPPLIERS
+8. GALLA (DAILY SUMMARY), INVENTORY & WHOLESALE SUPPLIERS
 ================================================================================
 
-7.1 Aaj Ka Galla (Today's Sales KPIs)
+8.1 Aaj Ka Galla (Today's Sales KPIs)
 - Aggregates confirmed transactions matching today's local date (`YYYY-MM-DD`):
   Total Bills, Total Sales (₹), Cash in Galla (₹), UPI / Online (₹), and New
   Udhaar Today (₹).
 
-7.2 Production Catalog & Supplier Management
+8.2 Production Catalog & Supplier Management
 - Add Item Form (all shop members): Create real shop items with Name, Unit
   (kg, L, pkt, pc, dozen, etc.), MRP Price (₹), GST % (0/5/12/18/28), Opening
   Stock, Reorder Threshold, optional Wholesale Supplier link, and comma-separated
@@ -313,7 +415,7 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
   Name and 10–15 digit WhatsApp phone number, immediately selectable on items
   and restock drafts.
 
-7.3 Low-Stock Restock Queue & Full Shop Inventory
+8.3 Low-Stock Restock Queue & Full Shop Inventory
 - Live red low-stock badge on the "Galla & Stock" nav tab (desktop & mobile).
 - Supplier-grouped low-stock queue (including unassigned-supplier items) with
   1-click WhatsApp restock ordering branded with your real shop name.
@@ -322,21 +424,24 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 
 
 ================================================================================
-8. VOICE READ-BACK (TTS) & WHATSAPP INTEGRATIONS
+9. VOICE READ-BACK (TTS) & WHATSAPP INTEGRATIONS
 ================================================================================
 
-8.1 Dual-Engine Spoken Read-Back
+9.1 Dual-Engine Spoken Read-Back
 - Concise Hinglish spoken confirmations with a "BolBahi said:" replay banner
   and global header Mute / Voice On toggle.
 - Engine 1 — Optional Gemini TTS (`/api/tts`): `gemini-3.8-flash-lite-tts`
   (falling back to `gemini-2.5-flash-preview-tts`), `Kore` voice, PCM-to-WAV
   conversion, 40-entry cache, 6.5s timeout, and 15-minute 429 cooldown.
 - Engine 2 — Smart Browser SpeechSynthesis Fallback: Indian `en-IN` / `hi-IN`
-  voice selection with Hinglish-to-Devanagari conversion (`shared/hindiSpeech.ts`).
+  voice selection with Hinglish-to-Devanagari conversion (`shared/hindiSpeech.ts`),
+  used automatically when offline or if Gemini TTS is unavailable.
 
-8.2 One-Click WhatsApp Deep Links (Real Shop Branding)
+9.2 One-Click WhatsApp Deep Links (Real Shop Branding)
 - Customer Bill Receipt (`wa.me`): Itemized receipt with MRP-inclusive GST note,
-  Cash/UPI/Udhaar/Change breakdown, and your shop's actual name.
+  Cash/UPI/Udhaar/Change breakdown, and your shop's actual name (shown only for
+  customers with a saved phone number; strictly excludes private shopkeeper
+  notes).
 - Polite Khata Reminder (`wa.me`): Friendly Hinglish payment reminder with
   pending balance, days elapsed, and your shop's actual name.
 - Wholesale Supplier Restock Orders (`wa.me`): Supplier-addressed order list
@@ -344,22 +449,23 @@ Firestore with Firebase Authentication and shop-scoped role-based access control
 
 
 ================================================================================
-9. RESPONSIVE UX, ARCHITECTURE & DEPLOYMENT
+10. RESPONSIVE UX, ARCHITECTURE & DEPLOYMENT
 ================================================================================
 
-9.1 Mobile-First Shopkeeper UI
+10.1 Mobile-First Shopkeeper UI
 - Desktop: Sticky header with brand, live parser badge, 3-tab navigation,
-  Team roster modal trigger, Mute toggle, and Sign Out; 12-column Counter
-  layout (7-col workspace + 5-col Recent Bills).
-- Mobile: Compact header status strip, fixed bottom 3-tab navigation bar,
-  zero-horizontal-scroll cards, >= 44px–54px touch targets, tabular monospace
-  rupee/stock typography, and global React `ErrorBoundary`.
+  Team roster modal trigger, Mute toggle, Sign Out, and conditional offline/sync
+  status strip; 12-column Counter layout (7-col workspace + 5-col Recent Bills).
+- Mobile: Compact header status strip, conditional offline/sync strip, fixed
+  bottom 3-tab navigation bar, zero-horizontal-scroll cards, >= 44px–54px touch
+  targets, tabular monospace rupee/stock typography, and global React
+  `ErrorBoundary`.
 
-9.2 Backend Express API (`server.ts`) & Deployment
+10.2 Backend Express API (`server.ts`) & Deployment
 - `GET /api/health`, `POST /api/voice/parse`, `POST /api/bill/calculate`,
   `POST /api/tts`.
 - Production Docker packaging (`app.dockerfile` + `docker-compose.yml`) on
   port 3000 with health check on `/api/health`.
-- Automated Node.js unit test suites (`firestore.rules.test.ts` and
-  `server/utils/bolbahi.test.ts`).
+- Automated Node.js unit test suites (`firestore.rules.test.ts`,
+  `server/utils/bolbahi.test.ts`, and `src/utils/offlineVoiceEngine.test.ts`).
 ================================================================================
